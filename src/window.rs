@@ -60,10 +60,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXSCREEN, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINEVENT_OUTOFCONTEXT,
     WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_THICKFRAME,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 
 const TIMER_HOVER_OPEN: usize = 1;
@@ -662,6 +662,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             LRESULT(0)
         }
+        WM_MBUTTONUP => {
+            try_with_state(|s| {
+                if !s.expanded {
+                    let cmd = if s.media.media_active {
+                        MediaCmd::PlayPause
+                    } else {
+                        MediaCmd::ToggleMute
+                    };
+                    if let Some(c) = &s.media_ctrl {
+                        c.send(cmd);
+                    }
+                    let m = interpolate_notch(s.spring.pos);
+                    render_frame(s, m);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let mut menu_info = None;
+            try_with_state(|s| {
+                if !s.expanded {
+                    menu_info = Some((
+                        s.pinned,
+                        s.data.settings.reduce_effects,
+                        s.data.settings.start_with_windows,
+                    ));
+                }
+            });
+            if let Some((pinned, reduce_fx, start_win)) = menu_info {
+                crate::tray::show_tray_menu(hwnd, pinned, reduce_fx, start_win);
+            }
+            LRESULT(0)
+        }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let raw_delta = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
             let delta = if msg == WM_MOUSEHWHEEL {
@@ -886,6 +919,11 @@ fn handle_action(s: &mut AppState, action: Action) {
         Action::ToggleMute => {
             if let Some(c) = &s.media_ctrl {
                 c.send(MediaCmd::ToggleMute);
+            }
+        }
+        Action::CycleAudioDevice => {
+            if let Some(c) = &s.media_ctrl {
+                c.send(MediaCmd::CycleOutputDevice);
             }
         }
         Action::WaterAdd(ml) => {
@@ -1358,6 +1396,9 @@ fn check_rollover_and_alerts(s: &mut AppState) {
         .water
         .rollover_if_needed(&today, s.data.settings.water_goal_ml)
     {
+        dirty = true;
+    }
+    if s.data.focus.rollover_if_needed(&today) {
         dirty = true;
     }
 

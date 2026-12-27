@@ -149,6 +149,28 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
             action: Action::DismissFocusAlert,
         });
     } else {
+        let stats_txt = if f.sessions_today == 0 {
+            "Today: 0 sessions completed".to_string()
+        } else if f.sessions_today == 1 {
+            format!("Today: 1 session · {} min focused", f.minutes_today)
+        } else {
+            format!(
+                "Today: {} sessions · {} min focused",
+                f.sessions_today, f.minutes_today
+            )
+        };
+        draw_text(
+            d.ctx,
+            &d.text.caption,
+            &stats_txt,
+            D2D_RECT_F {
+                left: x0,
+                top: btn_y + 42.0,
+                right: area.right - 12.0,
+                bottom: area.bottom - 10.0,
+            },
+            super::text_muted(d.alpha),
+        );
         let _ = draw_glass_card;
     }
 }

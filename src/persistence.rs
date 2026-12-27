@@ -120,6 +120,12 @@ pub struct FocusData {
     pub end_epoch_ms: Option<u64>,
     pub remaining_secs: u32,
     pub completed_alert_pending: bool,
+    #[serde(default)]
+    pub sessions_today: u32,
+    #[serde(default)]
+    pub minutes_today: u32,
+    #[serde(default)]
+    pub date_key: String,
 }
 
 impl Default for FocusData {
@@ -130,6 +136,9 @@ impl Default for FocusData {
             end_epoch_ms: None,
             remaining_secs: 25 * 60,
             completed_alert_pending: false,
+            sessions_today: 0,
+            minutes_today: 0,
+            date_key: String::new(),
         }
     }
 }
@@ -198,10 +207,28 @@ impl FocusData {
                 self.end_epoch_ms = None;
                 self.remaining_secs = 0;
                 self.completed_alert_pending = true;
+                if self.phase == FocusPhase::Work {
+                    self.sessions_today = self.sessions_today.saturating_add(1);
+                    self.minutes_today = self
+                        .minutes_today
+                        .saturating_add(Self::phase_duration_secs(FocusPhase::Work) / 60);
+                }
                 return true;
             }
         }
         false
+    }
+
+    pub fn rollover_if_needed(&mut self, today: &str) -> bool {
+        if self.date_key == today {
+            return false;
+        }
+        if !self.date_key.is_empty() {
+            self.sessions_today = 0;
+            self.minutes_today = 0;
+        }
+        self.date_key = today.to_string();
+        true
     }
 }
 
@@ -291,6 +318,7 @@ pub fn load_from_path(path: &Path, today: &str) -> AppData {
                     data.settings.break_interval_mins.clamp(10, 240);
                 data.water
                     .rollover_if_needed(today, data.settings.water_goal_ml);
+                data.focus.rollover_if_needed(today);
                 data
             }
             Err(_) => {
@@ -517,6 +545,13 @@ mod tests {
         assert!(f.poll_completion(1_000_000 + 25 * 60 * 1000));
         assert!(!f.running);
         assert!(f.completed_alert_pending);
+        assert_eq!(f.sessions_today, 1);
+        assert_eq!(f.minutes_today, 25);
+        assert!(f.rollover_if_needed("2026-12-27"));
+        assert_eq!(f.sessions_today, 1);
+        assert!(f.rollover_if_needed("2026-12-28"));
+        assert_eq!(f.sessions_today, 0);
+        assert_eq!(f.minutes_today, 0);
         f.skip();
         assert_eq!(f.phase, FocusPhase::Break);
         assert_eq!(f.remaining_secs, 5 * 60);

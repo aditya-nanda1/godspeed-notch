@@ -194,6 +194,8 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F) {
     let rem_secs = d.data.focus.effective_remaining_secs(d.now_ms);
     let timer_txt = if d.data.focus.running {
         format!("Timer: {:02}:{:02}", rem_secs / 60, rem_secs % 60)
+    } else if d.data.focus.sessions_today > 0 {
+        format!("Focus: {} done today", d.data.focus.sessions_today)
     } else {
         "Timer: Ready".to_string()
     };

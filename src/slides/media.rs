@@ -397,6 +397,63 @@ pub fn draw(
         action: Action::VolumeSlider(track.left, track.right),
     });
 
+    // Active audio output device chip (click to cycle if multiple devices exist)
+    let dev_chip = D2D_RECT_F {
+        left: vol_card.left + 14.0,
+        top: vol_card.bottom - 66.0,
+        right: vol_card.right - 14.0,
+        bottom: vol_card.bottom - 44.0,
+    };
+    let dev_hov = d.media.device_count > 1 && is_hovered(d.hover, dev_chip);
+    fill_rounded(
+        d.ctx,
+        dev_chip,
+        7.0,
+        if dev_hov {
+            with_alpha(d.accent, 0.22 * d.alpha)
+        } else {
+            rgba(1.0, 1.0, 1.0, 0.06 * d.alpha)
+        },
+    );
+    if dev_hov {
+        stroke_rounded(
+            d.ctx,
+            dev_chip,
+            7.0,
+            with_alpha(d.accent, 0.55 * d.alpha),
+            1.0,
+        );
+    }
+    let dev_label = if d.media.device_name.is_empty() {
+        "Default Output".to_string()
+    } else if d.media.device_count > 1 {
+        format!("⇄ {}", d.media.device_name)
+    } else {
+        d.media.device_name.clone()
+    };
+    draw_text_ellipsis(
+        d,
+        &d.text.caption,
+        &dev_label,
+        D2D_RECT_F {
+            left: dev_chip.left + 8.0,
+            top: dev_chip.top,
+            right: dev_chip.right - 8.0,
+            bottom: dev_chip.bottom,
+        },
+        if dev_hov {
+            text_primary(d.alpha)
+        } else {
+            text_secondary(d.alpha)
+        },
+    );
+    if d.media.device_count > 1 {
+        hits.regions.push(HitRegion {
+            rect: dev_chip,
+            action: Action::CycleAudioDevice,
+        });
+    }
+
     draw_pill_btn(
         d,
         D2D_RECT_F {

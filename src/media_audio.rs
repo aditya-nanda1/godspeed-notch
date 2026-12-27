@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use windows::core::{implement, PCWSTR};
+use windows::core::{implement, Interface, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
@@ -8,16 +8,19 @@ use windows::Media::Control::{
     PlaybackInfoChangedEventArgs, SessionsChangedEventArgs, TimelinePropertiesChangedEventArgs,
 };
 use windows::Storage::Streams::DataReader;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    eMultimedia, eRender, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE,
+    eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice,
+    IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
+    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE,
 };
+use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
 };
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -38,6 +41,8 @@ pub struct MediaAudioState {
     pub muted: bool,
     pub audio_available: bool,
     pub audio_error: Option<String>,
+    pub device_name: String,
+    pub device_count: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +53,7 @@ pub enum MediaCmd {
     SeekSecs(u64),
     SetVolume(f32),
     ToggleMute,
+    CycleOutputDevice,
 }
 
 #[derive(Clone)]
@@ -274,6 +280,17 @@ fn run_worker(
                         }
                     }
                 }
+                MediaCmd::CycleOutputDevice => {
+                    if cycle_output_device(&enumerator) {
+                        rebind_audio(
+                            hwnd_raw,
+                            &enumerator,
+                            &mut endpoint_vol,
+                            &mut vol_cb,
+                            &shared,
+                        );
+                    }
+                }
             },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -302,11 +319,16 @@ fn rebind_audio(
     };
     // SAFETY: Activates default multimedia render endpoint and registers volume callback.
     unsafe {
+        let device_count = en
+            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            .and_then(|c| c.GetCount())
+            .unwrap_or(0) as usize;
         match en.GetDefaultAudioEndpoint(eRender, eMultimedia) {
             Ok(dev) => match dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
                 Ok(ep) => {
                     let vol = ep.GetMasterVolumeLevelScalar().unwrap_or(0.5);
                     let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                    let dev_name = read_device_friendly_name(&dev);
                     let cb: IAudioEndpointVolumeCallback = VolumeCallback {
                         hwnd_raw,
                         shared: shared.clone(),
@@ -320,21 +342,139 @@ fn rebind_audio(
                     g.muted = muted;
                     g.audio_available = true;
                     g.audio_error = None;
+                    g.device_name = dev_name;
+                    g.device_count = device_count;
                 }
                 Err(e) => {
                     let mut g = shared.lock().unwrap();
                     g.audio_available = false;
                     g.audio_error = Some(format!("Audio endpoint error: {e}"));
+                    g.device_name.clear();
+                    g.device_count = device_count;
                 }
             },
             Err(e) => {
                 let mut g = shared.lock().unwrap();
                 g.audio_available = false;
                 g.audio_error = Some(format!("No audio output: {e}"));
+                g.device_name.clear();
+                g.device_count = device_count;
             }
         }
     }
     notify_ui(hwnd_raw);
+}
+
+fn read_device_friendly_name(dev: &IMMDevice) -> String {
+    // SAFETY: Opens read-only property store and reads `PKEY_Device_FriendlyName` into a cleared `PROPVARIANT`.
+    unsafe {
+        let Ok(store) = dev.OpenPropertyStore(STGM_READ) else {
+            return "Default Output".to_string();
+        };
+        let Ok(mut val) = store.GetValue(&PKEY_Device_FriendlyName) else {
+            return "Default Output".to_string();
+        };
+        let s = val.to_string();
+        let _ = PropVariantClear(&mut val);
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            "Default Output".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+fn pwstr_to_string_and_free(p: PWSTR) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: `p` is a CoTaskMem-allocated null-terminated UTF-16 string from `IMMDevice::GetId`.
+    unsafe {
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const std::ffi::c_void));
+        s
+    }
+}
+
+fn cycle_output_device(enumerator: &Option<IMMDeviceEnumerator>) -> bool {
+    let Some(en) = enumerator else {
+        return false;
+    };
+    // SAFETY: Enumerates active render endpoints and switches the default endpoint to the next one.
+    unsafe {
+        let Ok(col) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            return false;
+        };
+        let count = col.GetCount().unwrap_or(0);
+        if count <= 1 {
+            return false;
+        }
+        let cur_id = en
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .ok()
+            .and_then(|d| d.GetId().ok())
+            .and_then(pwstr_to_string_and_free);
+
+        let mut ids = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            if let Ok(dev) = col.Item(i) {
+                if let Ok(id_ptr) = dev.GetId() {
+                    if let Some(id) = pwstr_to_string_and_free(id_ptr) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        if ids.len() <= 1 {
+            return false;
+        }
+        let next_idx = cur_id
+            .as_deref()
+            .and_then(|c| ids.iter().position(|id| id == c))
+            .map(|i| (i + 1) % ids.len())
+            .unwrap_or(0);
+        let wide: Vec<u16> = ids[next_idx]
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        set_default_audio_endpoint(PCWSTR(wide.as_ptr()))
+    }
+}
+
+fn set_default_audio_endpoint(device_id: PCWSTR) -> bool {
+    const CLSID_POLICY_CONFIG_CLIENT: GUID =
+        GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    const IID_IPOLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+
+    #[repr(C)]
+    struct IPolicyConfigVtbl {
+        // IUnknown (0..2) + IPolicyConfig methods (3..12) + SetDefaultEndpoint (13)
+        _slots: [*const std::ffi::c_void; 13],
+        set_default_endpoint:
+            unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, ERole) -> HRESULT,
+    }
+
+    // SAFETY: Creates Windows `CPolicyConfigClient` and invokes `IPolicyConfig::SetDefaultEndpoint` (vtable slot 13).
+    unsafe {
+        let Ok(unk) = CoCreateInstance::<_, windows::core::IUnknown>(
+            &CLSID_POLICY_CONFIG_CLIENT,
+            None,
+            CLSCTX_ALL,
+        ) else {
+            return false;
+        };
+        let mut raw_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        if unk.query(&IID_IPOLICY_CONFIG, &mut raw_ptr).is_err() || raw_ptr.is_null() {
+            return false;
+        }
+        let vtbl = &*(*(raw_ptr as *const *const IPolicyConfigVtbl));
+        let ok = (vtbl.set_default_endpoint)(raw_ptr, device_id, eConsole).is_ok()
+            && (vtbl.set_default_endpoint)(raw_ptr, device_id, eMultimedia).is_ok()
+            && (vtbl.set_default_endpoint)(raw_ptr, device_id, eCommunications).is_ok();
+        let _ = windows::core::IUnknown::from_raw(raw_ptr);
+        ok
+    }
 }
 
 fn refresh_media(

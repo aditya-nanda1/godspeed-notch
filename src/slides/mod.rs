@@ -42,6 +42,7 @@ pub enum Action {
     MediaSeek(f32, f32, u64),
     VolumeSlider(f32, f32),
     ToggleMute,
+    CycleAudioDevice,
     // Water
     WaterAdd(u32),
     WaterUndo,
