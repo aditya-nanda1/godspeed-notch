@@ -57,6 +57,7 @@ pub enum Action {
     FocusStartPause,
     FocusReset,
     FocusSkip,
+    FocusCyclePreset,
     DismissFocusAlert,
     // Todo
     FocusTodoInput,

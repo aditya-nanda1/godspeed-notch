@@ -408,6 +408,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     r.update_thumbnail(s.media.thumbnail_hash, s.media.thumbnail_bytes.as_deref());
                 }
                 update_bars_timer(s);
+                update_1s_timer(s);
                 refresh_tray_tooltip(s);
                 let m = interpolate_notch(s.spring.pos);
                 render_frame(s, m);
@@ -995,6 +996,13 @@ fn handle_action(s: &mut AppState, action: Action) {
             update_1s_timer(s);
             dirty = true;
         }
+        Action::FocusCyclePreset => {
+            if !s.data.focus.running {
+                s.data.focus.cycle_preset();
+                update_1s_timer(s);
+                dirty = true;
+            }
+        }
         Action::DismissFocusAlert => {
             s.data.focus.completed_alert_pending = false;
             dirty = true;
@@ -1312,12 +1320,18 @@ fn update_bars_timer(s: &mut AppState) {
 }
 
 fn update_1s_timer(s: &mut AppState) {
+    let media_tick = s.expanded
+        && !s.show_settings
+        && s.data.active_slide == 0
+        && s.media.playing
+        && s.media.duration_secs > 0;
     let need_1s = !s.fullscreen_hidden
         && (s.data.focus.running
+            || media_tick
             || (s.expanded
                 && !s.show_settings
                 && (s.data.active_slide == 1 || s.data.active_slide == 5)));
-    // SAFETY: Arms or kills 1s timer depending on running timer or Home/System slide visibility.
+    // SAFETY: Arms or kills 1s timer depending on running timer or Home/Media/System slide visibility.
     unsafe {
         if need_1s {
             let _ = SetTimer(Some(s.hwnd), TIMER_TICK_1S, 1000, None);
@@ -1340,6 +1354,14 @@ fn seed_system_monitor(s: &mut AppState) {
 
 fn on_tick_1s(s: &mut AppState) {
     check_rollover_and_alerts(s);
+    if s.expanded
+        && !s.show_settings
+        && s.data.active_slide == 0
+        && s.media.playing
+        && s.media.duration_secs > 0
+    {
+        s.media.position_secs = (s.media.position_secs + 1).min(s.media.duration_secs);
+    }
     if s.expanded && !s.show_settings && s.data.active_slide == 5 {
         let now_cpu = sample_cpu_times();
         let cpu_res = match (s.last_cpu_times, &now_cpu) {

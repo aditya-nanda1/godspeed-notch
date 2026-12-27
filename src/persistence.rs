@@ -113,6 +113,48 @@ pub enum FocusPhase {
     Break,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FocusPreset {
+    #[default]
+    Classic25,
+    Deep50,
+    Sprint15,
+}
+
+impl FocusPreset {
+    pub fn work_mins(self) -> u32 {
+        match self {
+            FocusPreset::Classic25 => 25,
+            FocusPreset::Deep50 => 50,
+            FocusPreset::Sprint15 => 15,
+        }
+    }
+
+    pub fn break_mins(self) -> u32 {
+        match self {
+            FocusPreset::Classic25 => 5,
+            FocusPreset::Deep50 => 10,
+            FocusPreset::Sprint15 => 3,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FocusPreset::Classic25 => "25/5",
+            FocusPreset::Deep50 => "50/10",
+            FocusPreset::Sprint15 => "15/3",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            FocusPreset::Classic25 => FocusPreset::Deep50,
+            FocusPreset::Deep50 => FocusPreset::Sprint15,
+            FocusPreset::Sprint15 => FocusPreset::Classic25,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FocusData {
     pub phase: FocusPhase,
@@ -120,6 +162,8 @@ pub struct FocusData {
     pub end_epoch_ms: Option<u64>,
     pub remaining_secs: u32,
     pub completed_alert_pending: bool,
+    #[serde(default)]
+    pub preset: FocusPreset,
     #[serde(default)]
     pub sessions_today: u32,
     #[serde(default)]
@@ -136,6 +180,7 @@ impl Default for FocusData {
             end_epoch_ms: None,
             remaining_secs: 25 * 60,
             completed_alert_pending: false,
+            preset: FocusPreset::Classic25,
             sessions_today: 0,
             minutes_today: 0,
             date_key: String::new(),
@@ -144,11 +189,23 @@ impl Default for FocusData {
 }
 
 impl FocusData {
-    pub fn phase_duration_secs(phase: FocusPhase) -> u32 {
+    pub fn phase_duration_secs_for(phase: FocusPhase, preset: FocusPreset) -> u32 {
         match phase {
-            FocusPhase::Work => 25 * 60,
-            FocusPhase::Break => 5 * 60,
+            FocusPhase::Work => preset.work_mins() * 60,
+            FocusPhase::Break => preset.break_mins() * 60,
         }
+    }
+
+    pub fn current_phase_duration_secs(&self) -> u32 {
+        Self::phase_duration_secs_for(self.phase, self.preset)
+    }
+
+    pub fn cycle_preset(&mut self) {
+        if self.running {
+            return;
+        }
+        self.preset = self.preset.next();
+        self.reset();
     }
 
     pub fn effective_remaining_secs(&self, now_ms: u64) -> u32 {
@@ -165,7 +222,7 @@ impl FocusData {
             return;
         }
         if self.remaining_secs == 0 {
-            self.remaining_secs = Self::phase_duration_secs(self.phase);
+            self.remaining_secs = self.current_phase_duration_secs();
         }
         self.running = true;
         self.completed_alert_pending = false;
@@ -184,7 +241,7 @@ impl FocusData {
     pub fn reset(&mut self) {
         self.running = false;
         self.end_epoch_ms = None;
-        self.remaining_secs = Self::phase_duration_secs(self.phase);
+        self.remaining_secs = self.current_phase_duration_secs();
         self.completed_alert_pending = false;
     }
 
@@ -209,9 +266,7 @@ impl FocusData {
                 self.completed_alert_pending = true;
                 if self.phase == FocusPhase::Work {
                     self.sessions_today = self.sessions_today.saturating_add(1);
-                    self.minutes_today = self
-                        .minutes_today
-                        .saturating_add(Self::phase_duration_secs(FocusPhase::Work) / 60);
+                    self.minutes_today = self.minutes_today.saturating_add(self.preset.work_mins());
                 }
                 return true;
             }

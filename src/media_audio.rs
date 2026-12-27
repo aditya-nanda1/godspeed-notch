@@ -59,18 +59,19 @@ pub enum MediaCmd {
 #[derive(Clone)]
 pub struct MediaAudioController {
     shared: Arc<Mutex<MediaAudioState>>,
-    tx: std::sync::mpsc::Sender<MediaCmd>,
+    tx: std::sync::mpsc::Sender<InternalEv>,
 }
 
 impl MediaAudioController {
     pub fn start(hwnd: HWND) -> Self {
         let shared = Arc::new(Mutex::new(MediaAudioState::default()));
-        let (tx, rx) = std::sync::mpsc::channel::<MediaCmd>();
+        let (tx, rx) = std::sync::mpsc::channel::<InternalEv>();
         let shared_bg = shared.clone();
+        let tx_worker = tx.clone();
         let hwnd_raw = hwnd.0 as isize;
 
         std::thread::spawn(move || {
-            run_worker(hwnd_raw, shared_bg, rx);
+            run_worker(hwnd_raw, shared_bg, tx_worker, rx);
         });
 
         Self { shared, tx }
@@ -81,7 +82,7 @@ impl MediaAudioController {
     }
 
     pub fn send(&self, cmd: MediaCmd) {
-        let _ = self.tx.send(cmd);
+        let _ = self.tx.send(InternalEv::Cmd(cmd));
     }
 }
 
@@ -127,6 +128,7 @@ struct DeviceChangeClient {
 enum InternalEv {
     RebindAudio,
     RefreshMedia,
+    Cmd(MediaCmd),
 }
 
 impl IMMNotificationClient_Impl for DeviceChangeClient_Impl {
@@ -162,15 +164,14 @@ impl IMMNotificationClient_Impl for DeviceChangeClient_Impl {
 fn run_worker(
     hwnd_raw: isize,
     shared: Arc<Mutex<MediaAudioState>>,
-    cmd_rx: std::sync::mpsc::Receiver<MediaCmd>,
+    ev_tx: std::sync::mpsc::Sender<InternalEv>,
+    rx: std::sync::mpsc::Receiver<InternalEv>,
 ) {
     // SAFETY: Initializes MTA COM and WinRT on this background worker thread.
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-
-    let (ev_tx, ev_rx) = std::sync::mpsc::channel::<InternalEv>();
 
     // Bind Core Audio endpoint volume + device change listener
     // SAFETY: Creates `MMDeviceEnumerator` COM object on initialized MTA thread.
@@ -220,24 +221,20 @@ fn run_worker(
 
     refresh_media(&mgr, &mut bound_session, &ev_tx, &shared, hwnd_raw);
 
-    // Event-driven loop: wakes on SMTC/Audio events or UI commands (no busy polling)
-    loop {
-        while let Ok(ev) = ev_rx.try_recv() {
-            match ev {
-                InternalEv::RebindAudio => rebind_audio(
-                    hwnd_raw,
-                    &enumerator,
-                    &mut endpoint_vol,
-                    &mut vol_cb,
-                    &shared,
-                ),
-                InternalEv::RefreshMedia => {
-                    refresh_media(&mgr, &mut bound_session, &ev_tx, &shared, hwnd_raw);
-                }
+    // Event-driven loop: blocks until SMTC/Audio events or UI commands arrive (0 idle wakeups)
+    while let Ok(ev) = rx.recv() {
+        match ev {
+            InternalEv::RebindAudio => rebind_audio(
+                hwnd_raw,
+                &enumerator,
+                &mut endpoint_vol,
+                &mut vol_cb,
+                &shared,
+            ),
+            InternalEv::RefreshMedia => {
+                refresh_media(&mgr, &mut bound_session, &ev_tx, &shared, hwnd_raw);
             }
-        }
-        match cmd_rx.recv_timeout(std::time::Duration::from_millis(250)) {
-            Ok(cmd) => match cmd {
+            InternalEv::Cmd(cmd) => match cmd {
                 MediaCmd::Previous => {
                     if let Some(s) = &bound_session {
                         let _ = s.TrySkipPreviousAsync().and_then(|op| op.get());
@@ -292,8 +289,6 @@ fn run_worker(
                     }
                 }
             },
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 }

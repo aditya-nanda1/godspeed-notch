@@ -2,12 +2,12 @@ use super::{
     draw_glass_card, draw_pill_btn, draw_ring, draw_text, fill_rounded, stroke_rounded,
     text_primary, text_secondary, with_alpha, Action, DrawCtx, SlideHitMap,
 };
-use crate::persistence::{FocusData, FocusPhase};
+use crate::persistence::FocusPhase;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
     let f = &d.data.focus;
-    let total = FocusData::phase_duration_secs(f.phase).max(1);
+    let total = f.current_phase_duration_secs().max(1);
     let rem = f.effective_remaining_secs(d.now_ms);
     let frac = (rem as f32 / total as f32).clamp(0.0, 1.0);
     let mins = rem / 60;
@@ -31,21 +31,36 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
 
     let x0 = area.left + 148.0;
     let phase_lbl = match f.phase {
-        FocusPhase::Work => "FOCUS SESSION · 25 MIN",
-        FocusPhase::Break => "SHORT BREAK · 5 MIN",
+        FocusPhase::Work => format!("FOCUS SESSION · {} MIN", f.preset.work_mins()),
+        FocusPhase::Break => format!("SHORT BREAK · {} MIN", f.preset.break_mins()),
     };
     draw_text(
         d.ctx,
         &d.text.label,
-        phase_lbl,
+        &phase_lbl,
         D2D_RECT_F {
             left: x0,
             top: area.top + 14.0,
-            right: area.right - 12.0,
+            right: area.right - 92.0,
             bottom: area.top + 30.0,
         },
         with_alpha(d.accent, d.alpha),
     );
+    if !f.running {
+        draw_pill_btn(
+            d,
+            D2D_RECT_F {
+                left: area.right - 84.0,
+                top: area.top + 10.0,
+                right: area.right - 12.0,
+                bottom: area.top + 32.0,
+            },
+            &format!("{} ↻", f.preset.label()),
+            false,
+            Action::FocusCyclePreset,
+            hits,
+        );
+    }
 
     let status_txt = if f.completed_alert_pending {
         "Session complete!"
