@@ -1,18 +1,27 @@
 use crate::animation::{interpolate_notch, ClickRipple, NotchMetrics, Spring};
 use crate::input::{ImeTextField, TextTarget, WheelSlideNavigator};
+use crate::media_audio::{MediaAudioController, MediaAudioState, MediaCmd, WM_APP_MEDIA_AUDIO};
 use crate::persistence::{
-    load_app_data, local_date_key, now_epoch_ms, save_app_data, set_startup_enabled, AccentMode,
-    AppData, CustomReminderRule, ReminderCard, ReminderKind, TodoItem,
+    load_app_data, local_date_key, now_epoch_ms, save_app_data, set_startup_enabled, AppData,
+    CustomReminderRule, ReminderCard, ReminderKind, TodoItem,
 };
-use crate::renderer::{enable_dwm_transparency, GlassRenderer, RenderFrameInput};
+use crate::renderer::{enable_dwm_transparency, ActiveAlert, GlassRenderer, RenderFrameInput};
 use crate::slides::{Action, SlideHitMap};
-use crate::system::{cpu_delta, sample_cpu_times, sample_memory, CpuTimes};
+use crate::system::{
+    cpu_delta, sample_battery, sample_cpu_times, sample_disk_free, sample_memory,
+    sample_uptime_secs, CpuTimes, SystemSnapshot,
+};
 use crate::tray::{
     add_tray_icon, create_tray_icon, remove_tray_icon, show_tray_menu, IDM_OPEN, IDM_PIN, IDM_QUIT,
-    IDM_REDUCE_EFFECTS, IDM_SETTINGS, WM_APP_TRAY,
+    IDM_REDUCE_EFFECTS, IDM_SETTINGS, IDM_STARTUP, WM_APP_TRAY,
+};
+use crate::updater::{
+    check_for_updates_async, download_and_apply_async, UpdateStatus, WM_APP_UPDATE_STATUS,
 };
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::mem::size_of;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::core::{w, BOOL};
 use windows::Win32::Foundation::{
@@ -20,33 +29,40 @@ use windows::Win32::Foundation::{
     LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+    MONITORINFOEXW, MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
+    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    VK_LEFT, VK_RETURN, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, EN_CHANGE, HICON, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
-    MA_ACTIVATE, MA_NOACTIVATE, SM_CXSCREEN, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE,
-    WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW,
+    GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMetrics, GetWindowLongW,
+    GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, EN_CHANGE, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_STYLE,
+    HICON, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE,
+    SM_CXSCREEN, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINEVENT_OUTOFCONTEXT,
+    WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_THICKFRAME,
 };
 
 const TIMER_HOVER_OPEN: usize = 1;
@@ -54,8 +70,10 @@ const TIMER_HOVER_CLOSE: usize = 2;
 const TIMER_ANIM: usize = 3;
 const TIMER_CLOCK: usize = 4;
 const TIMER_TICK_1S: usize = 5;
-const TIMER_AURORA: usize = 6;
 const TIMER_FULLSCREEN: usize = 7;
+const TIMER_ALERT_HIDE: usize = 8;
+const TIMER_MEDIA_BARS: usize = 9;
+const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 30;
 
 const HOVER_OPEN_DELAY_MS: u32 = 150;
 const HOVER_CLOSE_DELAY_MS: u32 = 400;
@@ -69,6 +87,8 @@ struct MonitorTarget {
 struct AppState {
     hwnd: HWND,
     renderer: Option<GlassRenderer>,
+    media_ctrl: Option<MediaAudioController>,
+    media: MediaAudioState,
     data: AppData,
     hit_map: SlideHitMap,
     spring: Spring,
@@ -80,12 +100,17 @@ struct AppState {
     show_settings: bool,
     hovered: bool,
     hover_pt: Option<(f32, f32)>,
-    last_mouse_move: Instant,
-    aurora_active: bool,
-    aurora_phase: f32,
+    bars_active: bool,
     anim_time: f32,
+    startup_age: Option<f32>,
+    open_bolt_age: Option<f32>,
+    close_collapse_age: Option<f32>,
+    arc_burst_age: Option<f32>,
+    border_pulse_age: Option<f32>,
+    last_pulse_at: Option<Instant>,
     droplet_age: Option<f32>,
     ripples: Vec<ClickRipple>,
+    dragging_volume: Option<(f32, f32)>,
     tracking_leave: bool,
     dpi: f32,
     os_reduce_motion: bool,
@@ -99,8 +124,14 @@ struct AppState {
     ram_samples: [Option<f32>; 60],
     sample_head: usize,
     last_cpu_times: Option<CpuTimes>,
+    sys: SystemSnapshot,
     next_water_alert_ms: u64,
     next_break_alert_ms: u64,
+    last_charging: Option<bool>,
+    low_battery_alerted: bool,
+    active_alert: Option<ActiveAlert>,
+    pending_alerts: VecDeque<ActiveAlert>,
+    update_status: Arc<Mutex<UpdateStatus>>,
     tray_icon: Option<HICON>,
     taskbar_created_msg: u32,
 }
@@ -132,6 +163,58 @@ impl AppState {
         }
         "Primary".to_string()
     }
+}
+
+static EVENT_HOOK_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+unsafe extern "system" fn win_event_cb(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    if id_object != 0 {
+        return;
+    }
+    let raw = EVENT_HOOK_HWND.load(std::sync::atomic::Ordering::Relaxed);
+    if raw != 0 {
+        let _ = PostMessageW(
+            Some(HWND(raw as *mut _)),
+            WM_APP_FULLSCREEN_RECHECK,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+
+fn install_win_event_hooks(hwnd: HWND) -> Vec<HWINEVENTHOOK> {
+    EVENT_HOOK_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+    let mut hooks = Vec::new();
+    // SAFETY: Installs out-of-context WinEvent hooks on our UI thread for foreground, location, and minimize changes.
+    unsafe {
+        for (min_ev, max_ev) in [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+        ] {
+            let h = SetWinEventHook(
+                min_ev,
+                max_ev,
+                None,
+                Some(win_event_cb),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            if !h.is_invalid() {
+                hooks.push(h);
+            }
+        }
+    }
+    hooks
 }
 
 thread_local! {
@@ -199,6 +282,7 @@ pub fn run() -> windows::core::Result<()> {
         let w_px = (initial_m.total_w * scale).round() as u32;
         let h_px = (initial_m.height * scale).round() as u32;
         let renderer = GlassRenderer::new(hwnd, w_px, h_px, dpi).ok();
+        let media_ctrl = MediaAudioController::start(hwnd);
         let tray_icon = create_tray_icon();
         add_tray_icon(hwnd, tray_icon);
 
@@ -206,11 +290,20 @@ pub fn run() -> windows::core::Result<()> {
         let next_water_alert_ms = now_ms + u64::from(data.settings.water_interval_mins) * 60_000;
         let next_break_alert_ms = now_ms + u64::from(data.settings.break_interval_mins) * 60_000;
         let active_slide = data.active_slide as f32;
+        let init_bat = sample_battery().ok();
+
+        let startup_age = if data.settings.reduce_effects || !windows_animations_enabled() {
+            None
+        } else {
+            Some(0.0)
+        };
 
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(AppState {
                 hwnd,
                 renderer,
+                media_ctrl: Some(media_ctrl),
+                media: MediaAudioState::default(),
                 data,
                 hit_map: SlideHitMap::default(),
                 spring: Spring::new(0.0),
@@ -222,12 +315,17 @@ pub fn run() -> windows::core::Result<()> {
                 show_settings: false,
                 hovered: false,
                 hover_pt: None,
-                last_mouse_move: Instant::now(),
-                aurora_active: false,
-                aurora_phase: 0.0,
+                bars_active: false,
                 anim_time: 0.0,
+                startup_age,
+                open_bolt_age: None,
+                close_collapse_age: None,
+                arc_burst_age: None,
+                border_pulse_age: None,
+                last_pulse_at: None,
                 droplet_age: None,
                 ripples: Vec::new(),
+                dragging_volume: None,
                 tracking_leave: false,
                 dpi,
                 os_reduce_motion: !windows_animations_enabled(),
@@ -241,8 +339,14 @@ pub fn run() -> windows::core::Result<()> {
                 ram_samples: [None; 60],
                 sample_head: 0,
                 last_cpu_times: None,
+                sys: SystemSnapshot::default(),
                 next_water_alert_ms,
                 next_break_alert_ms,
+                last_charging: init_bat.map(|b| b.charging),
+                low_battery_alerted: init_bat.and_then(|b| b.percent).is_some_and(|p| p <= 20),
+                active_alert: None,
+                pending_alerts: VecDeque::new(),
+                update_status: Arc::new(Mutex::new(UpdateStatus::default())),
                 tray_icon,
                 taskbar_created_msg,
             });
@@ -251,16 +355,23 @@ pub fn run() -> windows::core::Result<()> {
         try_with_state(|s| {
             sync_window_geometry(s, initial_m);
             render_frame(s, initial_m);
+            if s.startup_age.is_some() {
+                start_anim_timer(s);
+            }
         });
 
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         arm_clock_timer(hwnd);
-        let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 1000, None);
+        let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 2000, None);
+        let event_hooks = install_win_event_hooks(hwnd);
 
         let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        for hook in event_hooks {
+            let _ = UnhookWinEvent(hook);
         }
     }
     Ok(())
@@ -279,6 +390,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 
     match msg {
+        WM_APP_MEDIA_AUDIO => {
+            try_with_state(|s| {
+                if let Some(ctrl) = &s.media_ctrl {
+                    s.media = ctrl.snapshot();
+                }
+                if let Some(r) = s.renderer.as_mut() {
+                    r.update_thumbnail(s.media.thumbnail_hash, s.media.thumbnail_bytes.as_deref());
+                }
+                update_bars_timer(s);
+                let m = interpolate_notch(s.spring.pos);
+                render_frame(s, m);
+            });
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_STATUS => {
+            try_with_state(|s| {
+                let m = interpolate_notch(s.spring.pos);
+                render_frame(s, m);
+            });
+            LRESULT(0)
+        }
+        WM_APP_FULLSCREEN_RECHECK => {
+            try_with_state(check_fullscreen);
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
             let x_scr = (lparam.0 & 0xffff) as i16 as i32;
             let y_scr = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
@@ -308,7 +444,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if s.expanded {
                     if let Some((hx, hy)) = s.hover_pt {
                         let act = s.hit_map.hit_test(hx, hy);
-                        allow_focus = !matches!(act, Action::None);
+                        allow_focus = matches!(
+                            act,
+                            Action::FocusTodoInput | Action::FocusCustomReminderInput
+                        );
                     }
                 }
             });
@@ -323,12 +462,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if ev == WM_LBUTTONUP {
                 try_with_state(|s| {
                     s.pinned = true;
-                    begin_morph(s, 1.0);
+                    open_with_default_slide(s);
                 });
             } else if ev == WM_RBUTTONUP {
-                let mut params = (false, false);
-                try_with_state(|s| params = (s.pinned, s.data.settings.reduce_effects));
-                show_tray_menu(hwnd, params.0, params.1);
+                let mut params = (false, false, false);
+                try_with_state(|s| {
+                    params = (
+                        s.pinned,
+                        s.data.settings.reduce_effects,
+                        s.data.settings.start_with_windows,
+                    );
+                });
+                show_tray_menu(hwnd, params.0, params.1, params.2);
             }
             LRESULT(0)
         }
@@ -346,7 +491,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match id {
                 IDM_OPEN => try_with_state(|s| {
                     s.pinned = true;
-                    begin_morph(s, 1.0);
+                    open_with_default_slide(s);
                 }),
                 IDM_PIN => try_with_state(|s| {
                     s.pinned = !s.pinned;
@@ -356,6 +501,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 IDM_REDUCE_EFFECTS => try_with_state(|s| {
                     s.data.settings.reduce_effects = !s.data.settings.reduce_effects;
                     save_app_data(&s.data);
+                    update_bars_timer(s);
+                    let m = interpolate_notch(s.spring.pos);
+                    render_frame(s, m);
+                }),
+                IDM_STARTUP => try_with_state(|s| {
+                    let target = !s.data.settings.start_with_windows;
+                    if set_startup_enabled(target) {
+                        s.data.settings.start_with_windows = target;
+                        s.data.settings.startup_initialized = true;
+                        save_app_data(&s.data);
+                    }
                     let m = interpolate_notch(s.spring.pos);
                     render_frame(s, m);
                 }),
@@ -376,8 +532,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let y_px = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
             try_with_state(|s| {
                 let scale = s.dpi / 96.0;
-                s.hover_pt = Some((x_px / scale, y_px / scale));
-                s.last_mouse_move = Instant::now();
+                let x = x_px / scale;
+                let y = y_px / scale;
+                s.hover_pt = Some((x, y));
                 if !s.tracking_leave {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -389,13 +546,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         s.tracking_leave = true;
                     }
                 }
-                if !s.hovered {
+                if let Some((l, r)) = s.dragging_volume {
+                    let vol = ((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
+                    s.media.volume_scalar = vol;
+                    if let Some(ctrl) = &s.media_ctrl {
+                        ctrl.send(MediaCmd::SetVolume(vol));
+                    }
+                } else if !s.hovered {
                     s.hovered = true;
                     let _ = KillTimer(Some(hwnd), TIMER_HOVER_CLOSE);
+                    let _ = KillTimer(Some(hwnd), TIMER_ALERT_HIDE);
                     let _ = SetTimer(Some(hwnd), TIMER_HOVER_OPEN, HOVER_OPEN_DELAY_MS, None);
-                }
-                if s.expanded && !s.reduce_effects() {
-                    ensure_aurora_timer(s);
                 }
                 let m = interpolate_notch(s.spring.pos);
                 render_frame(s, m);
@@ -408,7 +569,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 s.hover_pt = None;
                 s.tracking_leave = false;
                 let _ = KillTimer(Some(hwnd), TIMER_HOVER_OPEN);
-                if !s.pinned && s.ime.active.is_none() {
+                if !s.pinned && s.ime.active.is_none() && s.dragging_volume.is_none() {
                     let _ = SetTimer(Some(hwnd), TIMER_HOVER_CLOSE, HOVER_CLOSE_DELAY_MS, None);
                 }
                 let m = interpolate_notch(s.spring.pos);
@@ -420,15 +581,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let x_px = (lparam.0 & 0xffff) as i16 as f32;
             let y_px = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
             try_with_state(|s| {
-                if !s.reduce_effects() && s.expanded {
-                    let scale = s.dpi / 96.0;
-                    s.ripples.push(ClickRipple {
-                        x: x_px / scale,
-                        y: y_px / scale,
-                        age: 0.0,
-                    });
-                    start_anim_timer(s);
+                let scale = s.dpi / 96.0;
+                let lx = x_px / scale;
+                let ly = y_px / scale;
+                if s.expanded {
+                    if let Action::VolumeSlider(l, r) = s.hit_map.hit_test(lx, ly) {
+                        let _ = SetCapture(hwnd);
+                        s.dragging_volume = Some((l, r));
+                        let vol = ((lx - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
+                        s.media.volume_scalar = vol;
+                        if let Some(ctrl) = &s.media_ctrl {
+                            ctrl.send(MediaCmd::SetVolume(vol));
+                        }
+                    } else if !s.reduce_effects() {
+                        s.ripples.push(ClickRipple {
+                            x: lx,
+                            y: ly,
+                            age: 0.0,
+                        });
+                        start_anim_timer(s);
+                    }
                 }
+                let m = interpolate_notch(s.spring.pos);
+                render_frame(s, m);
             });
             LRESULT(0)
         }
@@ -436,6 +611,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let x_px = (lparam.0 & 0xffff) as i16 as f32;
             let y_px = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
             try_with_state(|s| {
+                if s.dragging_volume.take().is_some() {
+                    let _ = ReleaseCapture();
+                    return;
+                }
                 if !s.expanded {
                     return;
                 }
@@ -447,20 +626,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             LRESULT(0)
         }
-        WM_MOUSEWHEEL => {
-            let delta = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            let raw_delta = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
+            let delta = if msg == WM_MOUSEHWHEEL {
+                -raw_delta
+            } else {
+                raw_delta
+            };
             try_with_state(|s| {
-                if !s.expanded || s.show_settings {
+                if !s.expanded
+                    || s.show_settings
+                    || s.active_alert.is_some()
+                    || s.dragging_volume.is_some()
+                {
                     return;
                 }
-                if let Some((hx, hy)) = s.hover_pt {
-                    if s.data.active_slide == 5 && s.hit_map.is_over_todo_list(hx, hy) {
-                        let max_scroll = (s.data.todos.len() as f32 * 28.0 - 110.0).max(0.0);
-                        s.todo_scroll =
-                            (s.todo_scroll - (delta as f32 / 120.0) * 28.0).clamp(0.0, max_scroll);
-                        let m = interpolate_notch(s.spring.pos);
-                        render_frame(s, m);
-                        return;
+                if msg == WM_MOUSEWHEEL {
+                    if let Some((hx, hy)) = s.hover_pt {
+                        if s.data.active_slide == 4 && s.hit_map.is_over_todo_list(hx, hy) {
+                            let max_scroll = (s.data.todos.len() as f32 * 28.0 - 110.0).max(0.0);
+                            s.todo_scroll = (s.todo_scroll - (delta as f32 / 120.0) * 28.0)
+                                .clamp(0.0, max_scroll);
+                            let m = interpolate_notch(s.spring.pos);
+                            render_frame(s, m);
+                            return;
+                        }
                     }
                 }
                 let step = s.wheel.on_wheel(delta);
@@ -477,13 +667,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if vk == VK_ESCAPE.0 {
                     if s.ime.active.is_some() {
                         s.ime.blur(hwnd);
+                    } else if s.active_alert.is_some() {
+                        s.active_alert = None;
+                        begin_morph(s, 0.0);
                     } else if s.expanded {
                         s.pinned = false;
                         begin_morph(s, 0.0);
                     }
                 } else if vk == VK_RETURN.0 && s.ime.active.is_some() {
                     commit_active_text(s);
-                } else if s.expanded && !s.show_settings && s.ime.active.is_none() {
+                } else if s.expanded
+                    && !s.show_settings
+                    && s.active_alert.is_none()
+                    && s.ime.active.is_none()
+                {
                     if vk == VK_LEFT.0 && s.data.active_slide > 0 {
                         select_slide(s, s.data.active_slide - 1);
                     } else if vk == VK_RIGHT.0 && s.data.active_slide < 5 {
@@ -498,7 +695,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if s.ime.active.is_some() {
                     s.ime.blur(hwnd);
                 }
-                if s.expanded && !s.pinned && !s.hovered {
+                if s.expanded && !s.pinned && !s.hovered && s.dragging_volume.is_none() {
                     let _ = SetTimer(Some(hwnd), TIMER_HOVER_CLOSE, HOVER_CLOSE_DELAY_MS, None);
                 }
             });
@@ -508,18 +705,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam.0 {
                 TIMER_HOVER_OPEN => {
                     let _ = KillTimer(Some(hwnd), TIMER_HOVER_OPEN);
-                    try_with_state(|s| begin_morph(s, 1.0));
+                    try_with_state(open_with_default_slide);
                 }
                 TIMER_HOVER_CLOSE => {
                     let _ = KillTimer(Some(hwnd), TIMER_HOVER_CLOSE);
                     try_with_state(|s| {
-                        if !s.hovered && !s.pinned && s.ime.active.is_none() {
+                        if !s.hovered
+                            && !s.pinned
+                            && s.ime.active.is_none()
+                            && s.dragging_volume.is_none()
+                        {
+                            s.active_alert = None;
+                            begin_morph(s, 0.0);
+                        }
+                    });
+                }
+                TIMER_ALERT_HIDE => {
+                    let _ = KillTimer(Some(hwnd), TIMER_ALERT_HIDE);
+                    try_with_state(|s| {
+                        if !s.hovered && !s.pinned && s.active_alert.is_some() {
+                            s.active_alert = None;
                             begin_morph(s, 0.0);
                         }
                     });
                 }
                 TIMER_ANIM => try_with_state(step_animations),
-                TIMER_AURORA => try_with_state(step_aurora),
+                TIMER_MEDIA_BARS => try_with_state(|s| {
+                    s.anim_time += 0.066;
+                    let m = interpolate_notch(s.spring.pos);
+                    render_frame(s, m);
+                }),
                 TIMER_CLOCK => {
                     arm_clock_timer(hwnd);
                     try_with_state(|s| {
@@ -547,6 +762,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_SETTINGCHANGE => {
             try_with_state(|s| {
                 s.os_reduce_motion = !windows_animations_enabled();
+                update_bars_timer(s);
                 let m = interpolate_notch(s.spring.pos);
                 render_frame(s, m);
             });
@@ -554,7 +770,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_POWERBROADCAST => {
             try_with_state(|s| {
-                // Record a gap in system monitor samples and resync timers/rollover after sleep
                 s.last_cpu_times = None;
                 s.cpu_samples[s.sample_head] = None;
                 s.ram_samples[s.sample_head] = None;
@@ -579,36 +794,84 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
+fn open_with_default_slide(s: &mut AppState) {
+    if !s.expanded && !s.show_settings && s.active_alert.is_none() {
+        let target_slide = if s.media.playing { 0 } else { 1 };
+        s.data.active_slide = target_slide;
+        s.slide_spring.set_target(target_slide as f32, true);
+    }
+    begin_morph(s, 1.0);
+}
+
 fn handle_action(s: &mut AppState, action: Action) {
     let mut dirty = false;
     let now_ms = now_epoch_ms();
     match action {
-        Action::None => {}
-        Action::TogglePin => {
-            s.pinned = !s.pinned;
-        }
+        Action::None | Action::VolumeSlider(_, _) => {}
+        Action::TogglePin => s.pinned = !s.pinned,
         Action::ToggleSettings => {
+            s.active_alert = None;
             s.show_settings = !s.show_settings;
             s.ime.blur(s.hwnd);
             update_1s_timer(s);
         }
         Action::SelectSlide(idx) => {
+            s.active_alert = None;
             s.show_settings = false;
             select_slide(s, idx);
+        }
+        Action::MediaPrev => {
+            if let Some(c) = &s.media_ctrl {
+                c.send(MediaCmd::Previous);
+            }
+        }
+        Action::MediaPlayPause => {
+            if let Some(c) = &s.media_ctrl {
+                c.send(MediaCmd::PlayPause);
+            }
+        }
+        Action::MediaNext => {
+            if let Some(c) = &s.media_ctrl {
+                c.send(MediaCmd::Next);
+            }
+        }
+        Action::ToggleMute => {
+            if let Some(c) = &s.media_ctrl {
+                c.send(MediaCmd::ToggleMute);
+            }
         }
         Action::WaterAdd(ml) => {
             let today = local_date_key();
             s.data
                 .water
                 .rollover_if_needed(&today, s.data.settings.water_goal_ml);
+            let prev = s.data.water.consumed_ml;
             s.data.water.add(ml);
             s.droplet_age = Some(0.0);
+            if prev < s.data.settings.water_goal_ml
+                && s.data.water.consumed_ml >= s.data.settings.water_goal_ml
+                && !s.reduce_effects()
+            {
+                s.arc_burst_age = Some(0.0);
+            }
             start_anim_timer(s);
             dirty = true;
         }
         Action::WaterUndo => {
             if s.data.water.undo() {
                 dirty = true;
+            }
+        }
+        Action::ToggleWaterHistory => {
+            s.data.settings.water_show_history = !s.data.settings.water_show_history;
+            dirty = true;
+        }
+        Action::DismissAlert => {
+            s.active_alert = None;
+            if let Some(next) = s.pending_alerts.pop_front() {
+                trigger_alert(s, next);
+            } else if !s.hovered && !s.pinned {
+                begin_morph(s, 0.0);
             }
         }
         Action::DismissReminder(id) => {
@@ -626,9 +889,7 @@ fn handle_action(s: &mut AppState, action: Action) {
                 _ => 15,
             };
         }
-        Action::AddCustomReminder => {
-            commit_custom_reminder(s);
-        }
+        Action::AddCustomReminder => commit_custom_reminder(s),
         Action::FocusStartPause => {
             if s.data.focus.running {
                 s.data.focus.pause(now_ms);
@@ -652,15 +913,15 @@ fn handle_action(s: &mut AppState, action: Action) {
             s.data.focus.completed_alert_pending = false;
             dirty = true;
         }
-        Action::FocusTodoInput => {
-            s.ime.focus(s.hwnd, TextTarget::Todo, "");
-        }
-        Action::AddTodo => {
-            commit_todo(s);
-        }
+        Action::FocusTodoInput => s.ime.focus(s.hwnd, TextTarget::Todo, ""),
+        Action::AddTodo => commit_todo(s),
         Action::ToggleTodo(id) => {
             if let Some(item) = s.data.todos.iter_mut().find(|t| t.id == id) {
                 item.completed = !item.completed;
+                if item.completed && !s.reduce_effects() {
+                    s.arc_burst_age = Some(0.0);
+                    start_anim_timer(s);
+                }
                 dirty = true;
             }
         }
@@ -669,8 +930,8 @@ fn handle_action(s: &mut AppState, action: Action) {
             dirty = true;
         }
         Action::AdjustWaterGoal(delta) => {
-            let next = (s.data.settings.water_goal_ml as i32 + delta).clamp(500, 6000) as u32;
-            s.data.settings.water_goal_ml = next;
+            s.data.settings.water_goal_ml =
+                (s.data.settings.water_goal_ml as i32 + delta).clamp(500, 6000) as u32;
             dirty = true;
         }
         Action::AdjustWaterInterval(delta) => {
@@ -687,15 +948,7 @@ fn handle_action(s: &mut AppState, action: Action) {
         }
         Action::ToggleReduceEffects => {
             s.data.settings.reduce_effects = !s.data.settings.reduce_effects;
-            dirty = true;
-        }
-        Action::CycleAccent => {
-            s.data.settings.accent_mode = match s.data.settings.accent_mode {
-                AccentMode::Auto => AccentMode::Cyan,
-                AccentMode::Cyan => AccentMode::Violet,
-                AccentMode::Violet => AccentMode::Pink,
-                AccentMode::Pink => AccentMode::Auto,
-            };
+            update_bars_timer(s);
             dirty = true;
         }
         Action::CycleMonitor => {
@@ -717,7 +970,16 @@ fn handle_action(s: &mut AppState, action: Action) {
             let target = !s.data.settings.start_with_windows;
             if set_startup_enabled(target) {
                 s.data.settings.start_with_windows = target;
+                s.data.settings.startup_initialized = true;
                 dirty = true;
+            }
+        }
+        Action::CheckForUpdates => {
+            let dl_url = s.update_status.lock().unwrap().download_url.clone();
+            if let Some(url) = dl_url {
+                download_and_apply_async(s.hwnd, s.update_status.clone(), url);
+            } else {
+                check_for_updates_async(s.hwnd, s.update_status.clone());
             }
         }
     }
@@ -795,8 +1057,7 @@ fn select_slide(s: &mut AppState, idx: usize) {
     if s.data.active_slide == idx {
         return;
     }
-    if s.data.active_slide == 4 && idx != 4 {
-        // Leaving System Monitor slide: reset baseline & insert gap marker
+    if s.data.active_slide == 5 && idx != 5 {
         s.last_cpu_times = None;
         s.cpu_samples[s.sample_head] = None;
         s.ram_samples[s.sample_head] = None;
@@ -805,6 +1066,9 @@ fn select_slide(s: &mut AppState, idx: usize) {
     s.data.active_slide = idx;
     s.ime.blur(s.hwnd);
     s.slide_spring.set_target(idx as f32, s.reduce_effects());
+    if idx == 5 {
+        seed_system_monitor(s);
+    }
     save_app_data(&s.data);
     update_1s_timer(s);
     if s.reduce_effects() {
@@ -822,14 +1086,20 @@ fn begin_morph(s: &mut AppState, target: f32) {
         s.show_settings = false;
         s.ime.blur(s.hwnd);
         s.last_cpu_times = None;
-        stop_aurora_timer(s);
+        if !s.reduce_effects() {
+            s.close_collapse_age = Some(0.0);
+        }
     } else {
         check_rollover_and_alerts(s);
+        if s.data.active_slide == 5 && !s.show_settings {
+            seed_system_monitor(s);
+        }
         if !s.reduce_effects() {
-            ensure_aurora_timer(s);
+            s.open_bolt_age = Some(0.0);
         }
     }
     update_1s_timer(s);
+    update_bars_timer(s);
 
     let rm = s.reduce_effects();
     s.spring.set_target(target, rm);
@@ -867,6 +1137,36 @@ fn step_animations(s: &mut AppState) {
     let m_moving = s.spring.step(dt, rm);
     let s_moving = s.slide_spring.step_slide(dt, rm);
 
+    if let Some(age) = s.startup_age.as_mut() {
+        *age += dt;
+        if *age >= 0.58 {
+            s.startup_age = None;
+        }
+    }
+    if let Some(age) = s.open_bolt_age.as_mut() {
+        *age += dt;
+        if *age >= 0.30 {
+            s.open_bolt_age = None;
+        }
+    }
+    if let Some(age) = s.close_collapse_age.as_mut() {
+        *age += dt;
+        if *age >= 0.22 {
+            s.close_collapse_age = None;
+        }
+    }
+    if let Some(age) = s.arc_burst_age.as_mut() {
+        *age += dt;
+        if *age >= 0.36 {
+            s.arc_burst_age = None;
+        }
+    }
+    if let Some(age) = s.border_pulse_age.as_mut() {
+        *age += dt;
+        if *age >= 0.36 {
+            s.border_pulse_age = None;
+        }
+    }
     if let Some(age) = s.droplet_age.as_mut() {
         *age += dt;
         if *age >= 0.7 {
@@ -876,14 +1176,24 @@ fn step_animations(s: &mut AppState) {
     for rip in &mut s.ripples {
         rip.age += dt;
     }
-    s.ripples.retain(|r| r.age < 0.45);
+    s.ripples.retain(|r| r.age < 0.18);
 
-    let wave_active = s.expanded && s.data.active_slide == 1 && !rm && s.data.water.consumed_ml > 0;
+    let wave_active = s.expanded && s.data.active_slide == 2 && !rm && s.data.water.consumed_ml > 0;
     let m = interpolate_notch(s.spring.pos);
     sync_window_geometry(s, m);
     render_frame(s, m);
 
-    if !m_moving && !s_moving && s.droplet_age.is_none() && s.ripples.is_empty() && !wave_active {
+    if !m_moving
+        && !s_moving
+        && s.startup_age.is_none()
+        && s.open_bolt_age.is_none()
+        && s.close_collapse_age.is_none()
+        && s.arc_burst_age.is_none()
+        && s.border_pulse_age.is_none()
+        && s.droplet_age.is_none()
+        && s.ripples.is_empty()
+        && !wave_active
+    {
         s.animating = false;
         // SAFETY: Stops animation timer once all springs and transient effects finish.
         unsafe {
@@ -892,42 +1202,35 @@ fn step_animations(s: &mut AppState) {
     }
 }
 
-fn ensure_aurora_timer(s: &mut AppState) {
-    if !s.aurora_active && s.expanded && !s.reduce_effects() {
-        s.aurora_active = true;
-        // SAFETY: Arms 30 FPS aurora timer while expanded and mouse recently moved.
+fn update_bars_timer(s: &mut AppState) {
+    let want = !s.expanded
+        && !s.fullscreen_hidden
+        && !s.data.focus.running
+        && s.media.media_active
+        && s.media.playing
+        && !s.reduce_effects();
+    if want && !s.bars_active {
+        s.bars_active = true;
+        // SAFETY: Animates collapsed decorative media bars at ~15 FPS only while playing & visible.
         unsafe {
-            let _ = SetTimer(Some(s.hwnd), TIMER_AURORA, 33, None);
+            let _ = SetTimer(Some(s.hwnd), TIMER_MEDIA_BARS, 66, None);
+        }
+    } else if !want && s.bars_active {
+        s.bars_active = false;
+        // SAFETY: Stops decorative media bar timer when paused, hidden, or expanded.
+        unsafe {
+            let _ = KillTimer(Some(s.hwnd), TIMER_MEDIA_BARS);
         }
     }
 }
 
-fn stop_aurora_timer(s: &mut AppState) {
-    if s.aurora_active {
-        s.aurora_active = false;
-        // SAFETY: Kills aurora timer when collapsed or idle > 10s.
-        unsafe {
-            let _ = KillTimer(Some(s.hwnd), TIMER_AURORA);
-        }
-    }
-}
-
-fn step_aurora(s: &mut AppState) {
-    if !s.expanded || s.reduce_effects() || s.last_mouse_move.elapsed().as_secs() >= 10 {
-        stop_aurora_timer(s);
-        return;
-    }
-    s.aurora_phase += 0.035;
-    s.anim_time += 0.033;
-    let m = interpolate_notch(s.spring.pos);
-    render_frame(s, m);
-}
-
-fn update_1s_timer(s: &AppState) {
-    let need_1s = s.expanded
-        && !s.show_settings
-        && (s.data.active_slide == 0 || s.data.active_slide == 4 || s.data.focus.running);
-    // SAFETY: Arms or kills the 1s tick timer depending on visible slide / running focus timer.
+fn update_1s_timer(s: &mut AppState) {
+    let need_1s = !s.fullscreen_hidden
+        && (s.data.focus.running
+            || (s.expanded
+                && !s.show_settings
+                && (s.data.active_slide == 1 || s.data.active_slide == 5)));
+    // SAFETY: Arms or kills 1s timer depending on running timer or Home/System slide visibility.
     unsafe {
         if need_1s {
             let _ = SetTimer(Some(s.hwnd), TIMER_TICK_1S, 1000, None);
@@ -937,23 +1240,66 @@ fn update_1s_timer(s: &AppState) {
     }
 }
 
+fn seed_system_monitor(s: &mut AppState) {
+    s.last_cpu_times = sample_cpu_times().ok();
+    s.sys.ram = sample_memory();
+    s.sys.disk_free_bytes = sample_disk_free();
+    s.sys.uptime_secs = sample_uptime_secs();
+    s.sys.battery = sample_battery();
+    if let Ok((_, _, pct)) = s.sys.ram {
+        s.ram_samples[s.sample_head] = Some(pct);
+    }
+}
+
 fn on_tick_1s(s: &mut AppState) {
     check_rollover_and_alerts(s);
-    if s.expanded && !s.show_settings && s.data.active_slide == 4 {
+    if s.expanded && !s.show_settings && s.data.active_slide == 5 {
         let now_cpu = sample_cpu_times();
-        let cpu_val = match (s.last_cpu_times, now_cpu) {
-            (Some(prev), Some(curr)) => Some(cpu_delta(prev, curr)),
-            _ => None,
+        let cpu_res = match (s.last_cpu_times, &now_cpu) {
+            (Some(prev), Ok(curr)) => Ok(cpu_delta(prev, *curr)),
+            (None, Ok(_)) => Err("Sampling CPU…".to_string()),
+            (_, Err(e)) => Err(e.clone()),
         };
-        s.last_cpu_times = now_cpu;
-        let ram_val = sample_memory().map(|(_, _, pct)| pct);
+        s.last_cpu_times = now_cpu.ok();
 
-        s.cpu_samples[s.sample_head] = cpu_val;
-        s.ram_samples[s.sample_head] = ram_val;
+        let ram_res = sample_memory();
+        s.sys.cpu_pct = cpu_res.clone();
+        s.sys.ram = ram_res.clone();
+        s.sys.disk_free_bytes = sample_disk_free();
+        s.sys.uptime_secs = sample_uptime_secs();
+        s.sys.battery = sample_battery();
+
+        s.cpu_samples[s.sample_head] = cpu_res.ok();
+        s.ram_samples[s.sample_head] = ram_res.ok().map(|(_, _, pct)| pct);
         s.sample_head = (s.sample_head + 1) % 60;
     }
     let m = interpolate_notch(s.spring.pos);
     render_frame(s, m);
+}
+
+fn trigger_alert(s: &mut AppState, alert: ActiveAlert) {
+    if s.fullscreen_hidden {
+        s.pending_alerts.push_back(alert);
+        return;
+    }
+    s.active_alert = Some(alert);
+    if !s.reduce_effects() {
+        let can_pulse = s
+            .last_pulse_at
+            .is_none_or(|t| t.elapsed().as_millis() >= 340);
+        if can_pulse {
+            s.last_pulse_at = Some(Instant::now());
+            s.border_pulse_age = Some(0.0);
+            start_anim_timer(s);
+        }
+    }
+    if !s.expanded {
+        begin_morph(s, 1.0);
+    }
+    // SAFETY: Auto-dismisses alert card after 5 seconds without stealing focus.
+    unsafe {
+        let _ = SetTimer(Some(s.hwnd), TIMER_ALERT_HIDE, 5000, None);
+    }
 }
 
 fn check_rollover_and_alerts(s: &mut AppState) {
@@ -968,15 +1314,16 @@ fn check_rollover_and_alerts(s: &mut AppState) {
 
     let now_ms = now_epoch_ms();
     if s.data.focus.poll_completion(now_ms) {
-        let id = s.data.alloc_id();
-        s.data.reminders.insert(
-            0,
-            ReminderCard {
-                id,
-                kind: ReminderKind::Break,
+        update_1s_timer(s);
+        if !s.reduce_effects() {
+            s.arc_burst_age = Some(0.0);
+            start_anim_timer(s);
+        }
+        trigger_alert(
+            s,
+            ActiveAlert {
                 title: "Focus session complete".into(),
-                body: "Take a short break".into(),
-                created_hhmm: local_hhmm(),
+                body: "Great work — take a short break".into(),
             },
         );
         dirty = true;
@@ -994,6 +1341,13 @@ fn check_rollover_and_alerts(s: &mut AppState) {
             },
         );
         s.next_water_alert_ms = now_ms + u64::from(s.data.settings.water_interval_mins) * 60_000;
+        trigger_alert(
+            s,
+            ActiveAlert {
+                title: "Hydration reminder".into(),
+                body: "Time for a glass of water".into(),
+            },
+        );
         dirty = true;
     }
     if now_ms >= s.next_break_alert_ms {
@@ -1009,15 +1363,23 @@ fn check_rollover_and_alerts(s: &mut AppState) {
             },
         );
         s.next_break_alert_ms = now_ms + u64::from(s.data.settings.break_interval_mins) * 60_000;
+        trigger_alert(
+            s,
+            ActiveAlert {
+                title: "Break reminder".into(),
+                body: "Rest your eyes and stretch".into(),
+            },
+        );
         dirty = true;
     }
+
     let hhmm = local_hhmm();
     let mut fired_cards = Vec::new();
     for rule in &mut s.data.custom_rules {
         if now_ms >= rule.next_fire_epoch_ms {
             fired_cards.push((
                 rule.title.clone(),
-                format!("Custom · every {} min", rule.interval_mins),
+                format!("Every {} min", rule.interval_mins),
             ));
             rule.next_fire_epoch_ms = now_ms + u64::from(rule.interval_mins) * 60_000;
             dirty = true;
@@ -1030,34 +1392,142 @@ fn check_rollover_and_alerts(s: &mut AppState) {
             ReminderCard {
                 id,
                 kind: ReminderKind::Custom,
-                title,
-                body,
+                title: title.clone(),
+                body: body.clone(),
                 created_hhmm: hhmm.clone(),
             },
         );
+        trigger_alert(s, ActiveAlert { title, body });
     }
+
+    // Battery alerts: charging started & battery <= 20% (once per event)
+    if let Ok(bat) = sample_battery() {
+        if bat.present {
+            if let Some(was_charging) = s.last_charging {
+                if !was_charging && bat.charging {
+                    trigger_alert(
+                        s,
+                        ActiveAlert {
+                            title: "Charging started".into(),
+                            body: format!("Battery at {}%", bat.percent.unwrap_or(0)),
+                        },
+                    );
+                }
+            }
+            s.last_charging = Some(bat.charging);
+
+            if let Some(pct) = bat.percent {
+                if pct <= 20 && !bat.charging && !s.low_battery_alerted {
+                    s.low_battery_alerted = true;
+                    trigger_alert(
+                        s,
+                        ActiveAlert {
+                            title: "Low battery".into(),
+                            body: format!("Battery at {pct}% — connect charger"),
+                        },
+                    );
+                } else if pct > 22 || bat.charging {
+                    s.low_battery_alerted = false;
+                }
+            }
+        }
+    }
+
     if dirty {
         save_app_data(&s.data);
     }
 }
 
-fn check_fullscreen(s: &mut AppState) {
-    // SAFETY: Queries Windows user notification state to detect fullscreen games/apps.
-    let is_fs = unsafe {
-        match SHQueryUserNotificationState() {
+fn is_fullscreen_on_notch_monitor(s: &AppState) -> bool {
+    let notch_mon = s.selected_monitor_rect();
+    // SAFETY: Queries foreground window, class name, style, and monitor rect on the UI thread.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg == s.hwnd || fg == GetShellWindow() {
+            return false;
+        }
+        if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return false;
+        }
+        let mut cls_buf = [0u16; 64];
+        let len = GetClassNameW(fg, &mut cls_buf);
+        let cls = String::from_utf16_lossy(&cls_buf[..len as usize]);
+        if matches!(
+            cls.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        ) {
+            return false;
+        }
+
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
+        if fg_mon.0.is_null() {
+            return false;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(fg_mon, &mut mi).as_bool() {
+            return false;
+        }
+        // Fullscreen on another monitor does not hide our notch
+        if mi.rcMonitor.left != notch_mon.left
+            || mi.rcMonitor.top != notch_mon.top
+            || mi.rcMonitor.right != notch_mon.right
+            || mi.rcMonitor.bottom != notch_mon.bottom
+        {
+            return false;
+        }
+
+        let mut rc = RECT::default();
+        if GetWindowRect(fg, &mut rc).is_err() {
+            return false;
+        }
+        let covers_monitor = rc.left <= mi.rcMonitor.left
+            && rc.top <= mi.rcMonitor.top
+            && rc.right >= mi.rcMonitor.right
+            && rc.bottom >= mi.rcMonitor.bottom;
+        if !covers_monitor {
+            return false;
+        }
+
+        // Ignore normal maximized desktop windows that have a sizing frame unless QUNS reports fullscreen
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        let has_thick_frame = (style & WS_THICKFRAME.0) != 0;
+        let quns_fs = match SHQueryUserNotificationState() {
             Ok(st) => {
                 st == QUNS_BUSY
                     || st == QUNS_RUNNING_D3D_FULL_SCREEN
                     || st == QUNS_PRESENTATION_MODE
             }
             Err(_) => false,
-        }
-    };
+        };
+        quns_fs || !has_thick_frame
+    }
+}
+
+fn check_fullscreen(s: &mut AppState) {
+    let is_fs = is_fullscreen_on_notch_monitor(s);
     if is_fs != s.fullscreen_hidden {
         s.fullscreen_hidden = is_fs;
+        if is_fs {
+            s.expanded = false;
+            s.hovered = false;
+            s.hover_pt = None;
+            s.ime.blur(s.hwnd);
+        }
         // SAFETY: Hides or shows our notch window without activating it.
         unsafe {
             let _ = ShowWindow(s.hwnd, if is_fs { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+        update_1s_timer(s);
+        update_bars_timer(s);
+        if !is_fs {
+            let m = interpolate_notch(s.spring.pos);
+            render_frame(s, m);
+            if let Some(next) = s.pending_alerts.pop_front() {
+                trigger_alert(s, next);
+            }
         }
     }
 }
@@ -1088,13 +1558,25 @@ fn sync_window_geometry(s: &mut AppState, m: NotchMetrics) {
 }
 
 fn render_frame(s: &mut AppState, m: NotchMetrics) {
+    if s.fullscreen_hidden {
+        return;
+    }
     let Some(r) = s.renderer.as_ref() else {
         return;
     };
     let mon_label = s.monitor_label();
+    let upd_msg = {
+        let g = s.update_status.lock().unwrap();
+        if g.message.is_empty() {
+            None
+        } else {
+            Some(g.message.clone())
+        }
+    };
     let input = RenderFrameInput {
         metrics: m,
         slide_pos: s.slide_spring.pos,
+        slide_vel: s.slide_spring.vel,
         pinned: s.pinned,
         show_settings: s.show_settings,
         reduce_effects: s.reduce_effects(),
@@ -1102,7 +1584,11 @@ fn render_frame(s: &mut AppState, m: NotchMetrics) {
         data: &s.data,
         now_ms: now_epoch_ms(),
         anim_time: s.anim_time,
-        aurora_phase: s.aurora_phase,
+        startup_age: s.startup_age,
+        open_bolt_age: s.open_bolt_age,
+        close_collapse_age: s.close_collapse_age,
+        arc_burst_age: s.arc_burst_age,
+        border_pulse_age: s.border_pulse_age,
         droplet_age: s.droplet_age,
         ripples: &s.ripples,
         todo_scroll: s.todo_scroll,
@@ -1112,6 +1598,10 @@ fn render_frame(s: &mut AppState, m: NotchMetrics) {
         cpu_samples: &s.cpu_samples,
         ram_samples: &s.ram_samples,
         sample_head: s.sample_head,
+        sys: &s.sys,
+        media: &s.media,
+        active_alert: s.active_alert.as_ref(),
+        update_msg: upd_msg.as_deref(),
         monitor_label: &mon_label,
     };
     match r.render(&input) {

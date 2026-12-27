@@ -1,6 +1,6 @@
 pub mod clock;
 pub mod focus;
-pub mod notifications;
+pub mod media;
 pub mod system_mon;
 pub mod todo;
 pub mod water;
@@ -29,16 +29,24 @@ macro_rules! d2d_pt {
     }};
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     None,
     TogglePin,
     ToggleSettings,
     SelectSlide(usize),
+    // Media + Volume
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
+    VolumeSlider(f32, f32),
+    ToggleMute,
     // Water
     WaterAdd(u32),
     WaterUndo,
-    // Notifications
+    ToggleWaterHistory,
+    // Alerts & Reminders
+    DismissAlert,
     DismissReminder(u64),
     FocusCustomReminderInput,
     CycleCustomInterval,
@@ -58,9 +66,9 @@ pub enum Action {
     AdjustWaterInterval(i32),
     AdjustBreakInterval(i32),
     ToggleReduceEffects,
-    CycleAccent,
     CycleMonitor,
     ToggleStartWithWindows,
+    CheckForUpdates,
 }
 
 #[derive(Clone)]
@@ -125,6 +133,9 @@ pub struct DrawCtx<'a> {
     pub cpu_samples: &'a [Option<f32>; 60],
     pub ram_samples: &'a [Option<f32>; 60],
     pub sample_head: usize,
+    pub sys: &'a crate::system::SystemSnapshot,
+    pub media: &'a crate::media_audio::MediaAudioState,
+    pub update_msg: Option<&'a str>,
     pub monitor_label: &'a str,
 }
 
@@ -142,15 +153,15 @@ pub fn with_alpha(c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
 }
 
 pub fn text_primary(a: f32) -> D2D1_COLOR_F {
-    rgba(0.96, 0.97, 1.0, 0.96 * a)
+    crate::theme::bolt(0.96 * a)
 }
 
 pub fn text_secondary(a: f32) -> D2D1_COLOR_F {
-    rgba(0.72, 0.78, 0.88, 0.90 * a)
+    crate::theme::text(0.90 * a)
 }
 
 pub fn text_muted(a: f32) -> D2D1_COLOR_F {
-    rgba(0.52, 0.58, 0.70, 0.88 * a)
+    crate::theme::text(0.60 * a)
 }
 
 pub fn solid(ctx: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> Option<ID2D1SolidColorBrush> {
@@ -215,8 +226,8 @@ pub fn fill_circle(ctx: &ID2D1DeviceContext, cx: f32, cy: f32, r: f32, color: D2
 }
 
 pub fn draw_glass_card(ctx: &ID2D1DeviceContext, rect: D2D_RECT_F, r: f32, alpha: f32) {
-    fill_rounded(ctx, rect, r, rgba(1.0, 1.0, 1.0, 0.045 * alpha));
-    stroke_rounded(ctx, rect, r, rgba(0.85, 0.92, 1.0, 0.09 * alpha), 1.0);
+    fill_rounded(ctx, rect, r, crate::theme::panel(0.76 * alpha));
+    stroke_rounded(ctx, rect, r, crate::theme::yellow(0.22 * alpha), 1.0);
 }
 
 pub fn is_hovered(hover: Option<(f32, f32)>, rect: D2D_RECT_F) -> bool {
@@ -243,14 +254,18 @@ pub fn draw_pill_btn(
         bottom: rect.bottom + lift,
     };
     let fill = if primary {
-        with_alpha(d.accent, if hov { 0.30 } else { 0.20 } * d.alpha)
+        crate::theme::orange(if hov { 0.34 } else { 0.22 } * d.alpha)
+    } else if hov {
+        crate::theme::yellow(0.16 * d.alpha)
     } else {
-        rgba(1.0, 1.0, 1.0, if hov { 0.13 } else { 0.07 } * d.alpha)
+        crate::theme::panel(0.80 * d.alpha)
     };
     let border = if primary {
-        with_alpha(d.accent, 0.45 * d.alpha)
+        crate::theme::bolt(if hov { 0.80 } else { 0.55 } * d.alpha)
+    } else if hov {
+        crate::theme::yellow(0.65 * d.alpha)
     } else {
-        rgba(1.0, 1.0, 1.0, 0.12 * d.alpha)
+        crate::theme::orange(0.32 * d.alpha)
     };
     fill_rounded(d.ctx, r, 9.0, fill);
     stroke_rounded(d.ctx, r, 9.0, border, 1.0);
@@ -259,10 +274,10 @@ pub fn draw_pill_btn(
         &d.text.caption_center,
         label,
         r,
-        if primary {
-            with_alpha(d.accent, d.alpha)
+        if primary || hov {
+            crate::theme::bolt(d.alpha)
         } else {
-            text_primary(d.alpha)
+            text_secondary(d.alpha)
         },
     );
     hits.regions.push(HitRegion { rect, action });
@@ -423,12 +438,22 @@ pub fn draw_ring(
                 sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN);
                 if sink.Close().is_ok() {
                     if glow && !d.reduce_effects {
-                        if let Some(gb) = solid(d.ctx, with_alpha(d.accent, 0.24 * d.alpha)) {
+                        if let Some(gb) = solid(d.ctx, crate::theme::orange(0.34 * d.alpha)) {
                             d.ctx.DrawGeometry(&geo, &gb, thickness + 5.0, None);
                         }
                     }
-                    if let Some(b) = solid(d.ctx, with_alpha(d.accent, d.alpha)) {
+                    if let Some(b) = solid(d.ctx, crate::theme::yellow(0.95 * d.alpha)) {
                         d.ctx.DrawGeometry(&geo, &b, thickness, None);
+                    }
+                    // Energy-current pale-gold spark tip at arc head
+                    if !d.reduce_effects {
+                        fill_circle(
+                            d.ctx,
+                            p1.X,
+                            p1.Y,
+                            thickness * 0.65,
+                            crate::theme::bolt(d.alpha),
+                        );
                     }
                 }
             }

@@ -131,6 +131,24 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
         hits,
     );
 
+    // 7-day graph behind a toggle
+    if !d.data.settings.water_show_history {
+        draw_pill_btn(
+            d,
+            D2D_RECT_F {
+                left: area.right - 148.0,
+                top: area.top + 10.0,
+                right: area.right - 8.0,
+                bottom: area.top + 38.0,
+            },
+            "Show 7-Day Graph",
+            false,
+            Action::ToggleWaterHistory,
+            hits,
+        );
+        return;
+    }
+
     // Right: 7-day history bar graph
     let graph = D2D_RECT_F {
         left: area.right - 210.0,
@@ -146,10 +164,23 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
         D2D_RECT_F {
             left: graph.left + 12.0,
             top: graph.top + 8.0,
-            right: graph.right - 12.0,
+            right: graph.right - 62.0,
             bottom: graph.top + 24.0,
         },
         text_muted(d.alpha),
+    );
+    draw_pill_btn(
+        d,
+        D2D_RECT_F {
+            left: graph.right - 58.0,
+            top: graph.top + 5.0,
+            right: graph.right - 8.0,
+            bottom: graph.top + 25.0,
+        },
+        "Hide",
+        false,
+        Action::ToggleWaterHistory,
+        hits,
     );
 
     let bar_top = graph.top + 32.0;
@@ -249,8 +280,11 @@ fn draw_liquid_wave(d: &DrawCtx<'_>, vessel: D2D_RECT_F, frac: f32) {
                 sink.AddLine(crate::d2d_pt!(inner_r, inner_b));
                 sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 if sink.Close().is_ok() {
-                    if let Some(b) = solid(d.ctx, with_alpha(d.accent, 0.28 * d.alpha)) {
+                    if let Some(b) = solid(d.ctx, crate::theme::orange(0.28 * d.alpha)) {
                         d.ctx.FillGeometry(&geo, &b, None);
+                    }
+                    if let Some(crest) = solid(d.ctx, crate::theme::yellow(0.85 * d.alpha)) {
+                        d.ctx.DrawGeometry(&geo, &crest, 1.5, None);
                     }
                 }
             }

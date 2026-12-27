@@ -1,3 +1,9 @@
 /target/
 *.pdb
 *.exe
+*.bak
+data.json
+*.env
+*.pem
+*.key
+secrets*

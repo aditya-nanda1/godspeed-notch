@@ -1,11 +1,13 @@
-use windows::core::{w, HSTRING};
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HINSTANCE, HWND, POINT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, DestroyMenu, GetCursorPos, SetForegroundWindow,
-    TrackPopupMenu, HICON, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_RIGHTBUTTON, WM_APP,
+    AppendMenuW, CreateIcon, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadImageW,
+    SetForegroundWindow, TrackPopupMenu, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, TPM_RIGHTBUTTON, WM_APP,
 };
 
 pub const WM_APP_TRAY: u32 = WM_APP + 10;
@@ -14,10 +16,27 @@ const TRAY_ICON_ID: u32 = 1;
 pub const IDM_OPEN: usize = 1001;
 pub const IDM_PIN: usize = 1002;
 pub const IDM_REDUCE_EFFECTS: usize = 1003;
-pub const IDM_SETTINGS: usize = 1004;
-pub const IDM_QUIT: usize = 1005;
+pub const IDM_STARTUP: usize = 1004;
+pub const IDM_SETTINGS: usize = 1005;
+pub const IDM_QUIT: usize = 1006;
 
 pub fn create_tray_icon() -> Option<HICON> {
+    // SAFETY: Loads the embedded 16x16 icon resource (ID 1) from the current module.
+    unsafe {
+        if let Ok(hmod) = GetModuleHandleW(None) {
+            #[allow(clippy::manual_dangling_ptr)]
+            if let Ok(h) = LoadImageW(
+                Some(HINSTANCE(hmod.0)),
+                PCWSTR(1usize as *const u16),
+                IMAGE_ICON,
+                16,
+                16,
+                LR_DEFAULTCOLOR,
+            ) {
+                return Some(HICON(h.0));
+            }
+        }
+    }
     const W: i32 = 16;
     const H: i32 = 16;
     let mut xor_mask = [0u8; (W * H * 4) as usize];
@@ -63,7 +82,7 @@ pub fn add_tray_icon(hwnd: HWND, icon: Option<HICON>) {
         hIcon: icon.unwrap_or_default(),
         ..Default::default()
     };
-    for (i, ch) in "Godspeed Notch".encode_utf16().take(127).enumerate() {
+    for (i, ch) in "GODSPEED".encode_utf16().take(127).enumerate() {
         nid.szTip[i] = ch;
     }
     // SAFETY: `Shell_NotifyIconW` adds the tray icon for valid `hwnd`.
@@ -85,7 +104,7 @@ pub fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
-pub fn show_tray_menu(hwnd: HWND, pinned: bool, reduce_effects: bool) {
+pub fn show_tray_menu(hwnd: HWND, pinned: bool, reduce_effects: bool, start_with_windows: bool) {
     // SAFETY: Creates a popup menu, appends items, tracks it at cursor position, and destroys it.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
@@ -104,6 +123,12 @@ pub fn show_tray_menu(hwnd: HWND, pinned: bool, reduce_effects: bool) {
             MF_STRING
         };
         let _ = AppendMenuW(menu, eff_flags, IDM_REDUCE_EFFECTS, w!("Reduce Effects"));
+        let start_flags = if start_with_windows {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(menu, start_flags, IDM_STARTUP, w!("Start with Windows"));
         let _ = AppendMenuW(menu, MF_STRING, IDM_SETTINGS, &HSTRING::from("Settings"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, IDM_QUIT, w!("Quit"));

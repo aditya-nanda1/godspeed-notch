@@ -86,15 +86,35 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F) {
         },
         with_alpha(d.accent, d.alpha),
     );
+    // Vertical snap with gold afterimage in the first 250ms of each minute
+    let snap_t = if !d.reduce_effects && lt.wSecond == 0 && lt.wMilliseconds < 250 {
+        1.0 - f32::from(lt.wMilliseconds) / 250.0
+    } else {
+        0.0
+    };
+    if snap_t > 0.01 {
+        draw_text(
+            d.ctx,
+            &d.text.hero,
+            &time_str,
+            D2D_RECT_F {
+                left: text_x,
+                top: area.top + 28.0 - snap_t * 10.0,
+                right: area.right - 160.0,
+                bottom: area.top + 92.0 - snap_t * 10.0,
+            },
+            crate::theme::yellow(0.35 * snap_t * d.alpha),
+        );
+    }
     draw_text(
         d.ctx,
         &d.text.hero,
         &time_str,
         D2D_RECT_F {
             left: text_x,
-            top: area.top + 28.0,
+            top: area.top + 28.0 + snap_t * 4.0,
             right: area.right - 160.0,
-            bottom: area.top + 92.0,
+            bottom: area.top + 92.0 + snap_t * 4.0,
         },
         text_primary(d.alpha),
     );
@@ -131,51 +151,66 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F) {
         },
         text_muted(d.alpha),
     );
-    let water_pct =
-        ((d.data.water.consumed_ml as f32 / d.data.settings.water_goal_ml.max(1) as f32) * 100.0)
-            .round() as u32;
+    let goal = d.data.settings.water_goal_ml.max(1);
+    let water_left = goal.saturating_sub(d.data.water.consumed_ml);
     fill_circle(
         d.ctx,
         card.left + 19.0,
-        card.top + 45.0,
+        card.top + 43.0,
         3.5,
         with_alpha(d.accent, d.alpha),
     );
     draw_text(
         d.ctx,
         &d.text.caption,
-        &format!("Water {water_pct}%"),
+        &format!("Water left: {water_left} ml"),
         D2D_RECT_F {
             left: card.left + 28.0,
-            top: card.top + 35.0,
+            top: card.top + 33.0,
             right: card.right - 12.0,
-            bottom: card.top + 55.0,
+            bottom: card.top + 53.0,
         },
         text_primary(d.alpha),
     );
-    let pending_todos = d.data.todos.iter().filter(|t| !t.completed).count();
-    draw_text(
-        d.ctx,
+    let next_task = d
+        .data
+        .todos
+        .iter()
+        .find(|t| !t.completed)
+        .map(|t| format!("Next: {}", t.text))
+        .unwrap_or_else(|| "No pending tasks".to_string());
+    super::draw_text_ellipsis(
+        d,
         &d.text.caption,
-        &format!("{pending_todos} tasks open"),
+        &next_task,
         D2D_RECT_F {
             left: card.left + 14.0,
-            top: card.top + 60.0,
+            top: card.top + 56.0,
             right: card.right - 12.0,
-            bottom: card.top + 80.0,
+            bottom: card.top + 76.0,
         },
         text_secondary(d.alpha),
     );
+    let rem_secs = d.data.focus.effective_remaining_secs(d.now_ms);
+    let timer_txt = if d.data.focus.running {
+        format!("Timer: {:02}:{:02}", rem_secs / 60, rem_secs % 60)
+    } else {
+        "Timer: Ready".to_string()
+    };
     draw_text(
         d.ctx,
         &d.text.caption,
-        &format!("{} reminders", d.data.reminders.len()),
+        &timer_txt,
         D2D_RECT_F {
             left: card.left + 14.0,
-            top: card.top + 82.0,
+            top: card.top + 80.0,
             right: card.right - 12.0,
-            bottom: card.top + 102.0,
+            bottom: card.top + 100.0,
         },
-        text_secondary(d.alpha),
+        if d.data.focus.running {
+            with_alpha(d.accent, d.alpha)
+        } else {
+            text_secondary(d.alpha)
+        },
     );
 }

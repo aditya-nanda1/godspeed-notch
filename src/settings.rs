@@ -1,11 +1,16 @@
-use crate::persistence::AccentMode;
+use crate::input::TextTarget;
 use crate::slides::{
-    draw_glass_card, draw_pill_btn, draw_text, text_primary, text_secondary, with_alpha, Action,
-    DrawCtx, SlideHitMap,
+    draw_glass_card, draw_pill_btn, draw_text, draw_text_ellipsis, fill_rounded, rgba,
+    stroke_rounded, text_muted, text_primary, text_secondary, with_alpha, Action, DrawCtx,
+    HitRegion, SlideHitMap,
 };
+use crate::theme;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1Bitmap, ID2D1RenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+};
 
-pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
+pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, logo: Option<&ID2D1Bitmap>, hits: &mut SlideHitMap) {
     let col_w = (area.right - area.left - 24.0) * 0.5;
     let left_card = D2D_RECT_F {
         left: area.left + 6.0,
@@ -23,12 +28,12 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
     draw_glass_card(d.ctx, left_card, 14.0, d.alpha);
     draw_glass_card(d.ctx, right_card, 14.0, d.alpha);
 
-    // Left column: Water goal, Water reminder, Break reminder
+    // Left column: Water goal, Water alert, Break alert + Custom Reminder creator
     draw_stepper_row(
         d,
-        left_card.left + 12.0,
-        left_card.right - 12.0,
-        left_card.top + 12.0,
+        left_card.left + 10.0,
+        left_card.right - 10.0,
+        left_card.top + 8.0,
         "Water Goal",
         &format!("{} ml", d.data.settings.water_goal_ml),
         Action::AdjustWaterGoal(-250),
@@ -37,9 +42,9 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
     );
     draw_stepper_row(
         d,
-        left_card.left + 12.0,
-        left_card.right - 12.0,
-        left_card.top + 50.0,
+        left_card.left + 10.0,
+        left_card.right - 10.0,
+        left_card.top + 38.0,
         "Water Alert",
         &format!("{} min", d.data.settings.water_interval_mins),
         Action::AdjustWaterInterval(-5),
@@ -48,9 +53,9 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
     );
     draw_stepper_row(
         d,
-        left_card.left + 12.0,
-        left_card.right - 12.0,
-        left_card.top + 88.0,
+        left_card.left + 10.0,
+        left_card.right - 10.0,
+        left_card.top + 68.0,
         "Break Alert",
         &format!("{} min", d.data.settings.break_interval_mins),
         Action::AdjustBreakInterval(-5),
@@ -58,10 +63,132 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
         hits,
     );
 
-    // Right column: Reduce Effects, Accent, Monitor, Start with Windows
-    let rx0 = right_card.left + 12.0;
-    let rx1 = right_card.right - 12.0;
+    // Custom Reminder creation row at bottom of left card
+    let input_rect = D2D_RECT_F {
+        left: left_card.left + 10.0,
+        top: left_card.top + 102.0,
+        right: left_card.right - 110.0,
+        bottom: left_card.top + 128.0,
+    };
+    let typing = d.active_input == Some(TextTarget::CustomReminderTitle);
+    fill_rounded(d.ctx, input_rect, 7.0, rgba(0.0, 0.0, 0.0, 0.28 * d.alpha));
+    stroke_rounded(
+        d.ctx,
+        input_rect,
+        7.0,
+        if typing {
+            with_alpha(d.accent, 0.75 * d.alpha)
+        } else {
+            rgba(1.0, 1.0, 1.0, 0.14 * d.alpha)
+        },
+        1.0,
+    );
+    let hint = if typing {
+        if d.input_text.is_empty() {
+            "Reminder title..."
+        } else {
+            d.input_text
+        }
+    } else {
+        "New reminder..."
+    };
+    draw_text_ellipsis(
+        d,
+        &d.text.caption,
+        hint,
+        D2D_RECT_F {
+            left: input_rect.left + 7.0,
+            top: input_rect.top,
+            right: input_rect.right - 7.0,
+            bottom: input_rect.bottom,
+        },
+        if typing && !d.input_text.is_empty() {
+            text_primary(d.alpha)
+        } else {
+            text_muted(d.alpha)
+        },
+    );
+    hits.regions.push(HitRegion {
+        rect: input_rect,
+        action: Action::FocusCustomReminderInput,
+    });
+    draw_pill_btn(
+        d,
+        D2D_RECT_F {
+            left: left_card.right - 104.0,
+            top: left_card.top + 102.0,
+            right: left_card.right - 56.0,
+            bottom: left_card.top + 128.0,
+        },
+        &format!("{}m", d.custom_interval_mins),
+        false,
+        Action::CycleCustomInterval,
+        hits,
+    );
+    draw_pill_btn(
+        d,
+        D2D_RECT_F {
+            left: left_card.right - 50.0,
+            top: left_card.top + 102.0,
+            right: left_card.right - 10.0,
+            bottom: left_card.top + 128.0,
+        },
+        "Add",
+        true,
+        Action::AddCustomReminder,
+        hits,
+    );
+
+    // Right column: Logo + "GODSPEED ⚡" wordmark, Update, Reduce Effects, Monitor, Start with Windows
+    let rx0 = right_card.left + 10.0;
+    let rx1 = right_card.right - 10.0;
     let half_btn = (rx1 - rx0 - 8.0) * 0.5;
+
+    if let Some(bmp) = logo {
+        let logo_r = D2D_RECT_F {
+            left: rx0,
+            top: right_card.top + 8.0,
+            right: rx0 + 22.0,
+            bottom: right_card.top + 30.0,
+        };
+        // SAFETY: Draws cached 32x32 app logo bitmap inside `logo_r`.
+        unsafe {
+            ID2D1RenderTarget::DrawBitmap(
+                d.ctx,
+                bmp,
+                Some(&logo_r),
+                d.alpha,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    }
+    draw_text(
+        d.ctx,
+        &d.text.label,
+        "GODSPEED",
+        D2D_RECT_F {
+            left: rx0 + 28.0,
+            top: right_card.top + 8.0,
+            right: rx0 + 115.0,
+            bottom: right_card.top + 30.0,
+        },
+        theme::bolt(d.alpha),
+    );
+    let upd_lbl = d.update_msg.unwrap_or("Check Update");
+    draw_pill_btn(
+        d,
+        D2D_RECT_F {
+            left: rx0 + 118.0,
+            top: right_card.top + 8.0,
+            right: rx1,
+            bottom: right_card.top + 30.0,
+        },
+        upd_lbl,
+        false,
+        Action::CheckForUpdates,
+        hits,
+    );
 
     let eff_lbl = if d.data.settings.reduce_effects {
         "Reduce Effects: On"
@@ -72,9 +199,9 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
         d,
         D2D_RECT_F {
             left: rx0,
-            top: right_card.top + 12.0,
+            top: right_card.top + 36.0,
             right: rx0 + half_btn,
-            bottom: right_card.top + 42.0,
+            bottom: right_card.top + 60.0,
         },
         eff_lbl,
         d.data.settings.reduce_effects,
@@ -82,33 +209,13 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
         hits,
     );
 
-    let acc_lbl = match d.data.settings.accent_mode {
-        AccentMode::Auto => "Accent: Auto",
-        AccentMode::Cyan => "Accent: Cyan",
-        AccentMode::Violet => "Accent: Violet",
-        AccentMode::Pink => "Accent: Pink",
-    };
     draw_pill_btn(
         d,
         D2D_RECT_F {
             left: rx0 + half_btn + 8.0,
-            top: right_card.top + 12.0,
+            top: right_card.top + 36.0,
             right: rx1,
-            bottom: right_card.top + 42.0,
-        },
-        acc_lbl,
-        false,
-        Action::CycleAccent,
-        hits,
-    );
-
-    draw_pill_btn(
-        d,
-        D2D_RECT_F {
-            left: rx0,
-            top: right_card.top + 52.0,
-            right: rx1,
-            bottom: right_card.top + 82.0,
+            bottom: right_card.top + 60.0,
         },
         &format!("Monitor: {}", d.monitor_label),
         false,
@@ -125,16 +232,57 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
         d,
         D2D_RECT_F {
             left: rx0,
-            top: right_card.top + 92.0,
+            top: right_card.top + 68.0,
             right: rx1,
-            bottom: right_card.top + 122.0,
+            bottom: right_card.top + 94.0,
         },
         start_lbl,
         d.data.settings.start_with_windows,
         Action::ToggleStartWithWindows,
         hits,
     );
-    let _ = with_alpha;
+
+    // Manage latest active/custom reminder
+    if let Some(first) = d.data.reminders.first() {
+        draw_text_ellipsis(
+            d,
+            &d.text.caption,
+            &format!("Reminder: {}", first.title),
+            D2D_RECT_F {
+                left: rx0,
+                top: right_card.top + 104.0,
+                right: rx1 - 66.0,
+                bottom: right_card.bottom - 4.0,
+            },
+            text_secondary(d.alpha),
+        );
+        draw_pill_btn(
+            d,
+            D2D_RECT_F {
+                left: rx1 - 60.0,
+                top: right_card.top + 104.0,
+                right: rx1,
+                bottom: right_card.bottom - 4.0,
+            },
+            "Dismiss",
+            false,
+            Action::DismissReminder(first.id),
+            hits,
+        );
+    } else {
+        draw_text(
+            d.ctx,
+            &d.text.caption,
+            &format!("{} custom rules active", d.data.custom_rules.len()),
+            D2D_RECT_F {
+                left: rx0,
+                top: right_card.top + 104.0,
+                right: rx1,
+                bottom: right_card.bottom - 4.0,
+            },
+            text_muted(d.alpha),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -149,7 +297,7 @@ fn draw_stepper_row(
     inc: Action,
     hits: &mut SlideHitMap,
 ) {
-    let bot = top + 28.0;
+    let bot = top + 24.0;
     draw_text(
         d.ctx,
         &d.text.caption,
@@ -157,7 +305,7 @@ fn draw_stepper_row(
         D2D_RECT_F {
             left,
             top,
-            right: left + 100.0,
+            right: left + 90.0,
             bottom: bot,
         },
         text_secondary(d.alpha),
@@ -165,9 +313,9 @@ fn draw_stepper_row(
     draw_pill_btn(
         d,
         D2D_RECT_F {
-            left: right - 128.0,
+            left: right - 122.0,
             top,
-            right: right - 100.0,
+            right: right - 96.0,
             bottom: bot,
         },
         "−",
@@ -180,9 +328,9 @@ fn draw_stepper_row(
         &d.text.caption_center,
         val,
         D2D_RECT_F {
-            left: right - 98.0,
+            left: right - 94.0,
             top,
-            right: right - 30.0,
+            right: right - 28.0,
             bottom: bot,
         },
         text_primary(d.alpha),
@@ -190,7 +338,7 @@ fn draw_stepper_row(
     draw_pill_btn(
         d,
         D2D_RECT_F {
-            left: right - 28.0,
+            left: right - 26.0,
             top,
             right,
             bottom: bot,

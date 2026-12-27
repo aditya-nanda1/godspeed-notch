@@ -169,6 +169,39 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
                 text_primary(d.alpha)
             },
         );
+        // Lightning strike-through for completed tasks
+        if item.completed {
+            if let Some(sb) = super::solid(d.ctx, crate::theme::yellow(0.70 * d.alpha)) {
+                let sy = (row.top + row.bottom) * 0.5;
+                let sx0 = check_rect.right + 10.0;
+                let sx1 = row.right - 40.0;
+                let sm = (sx0 + sx1) * 0.5;
+                // SAFETY: Draws lightning strike-through across completed task text.
+                unsafe {
+                    d.ctx.DrawLine(
+                        crate::d2d_pt!(sx0, sy + 1.0),
+                        crate::d2d_pt!(sm - 4.0, sy - 2.0),
+                        &sb,
+                        1.2,
+                        None,
+                    );
+                    d.ctx.DrawLine(
+                        crate::d2d_pt!(sm - 4.0, sy - 2.0),
+                        crate::d2d_pt!(sm + 4.0, sy + 2.0),
+                        &sb,
+                        1.2,
+                        None,
+                    );
+                    d.ctx.DrawLine(
+                        crate::d2d_pt!(sm + 4.0, sy + 2.0),
+                        crate::d2d_pt!(sx1, sy - 1.0),
+                        &sb,
+                        1.2,
+                        None,
+                    );
+                }
+            }
+        }
 
         let del = D2D_RECT_F {
             left: row.right - 28.0,

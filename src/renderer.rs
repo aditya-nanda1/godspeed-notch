@@ -1,13 +1,17 @@
 use crate::animation::{ClickRipple, NotchMetrics};
 use crate::d2d_pt;
 use crate::input::TextTarget;
-use crate::persistence::{AccentMode, AppData};
+use crate::media_audio::MediaAudioState;
+use crate::persistence::AppData;
 use crate::settings;
 use crate::slides::{
-    clock, fill_circle, fill_rounded, focus, is_hovered, linear_gradient, notifications, rgba,
-    stroke_rounded, system_mon, text_muted, text_primary, text_secondary, todo, water, with_alpha,
-    Action, DrawCtx, HitRegion, SlideHitMap, TextBank,
+    clock, draw_glass_card, draw_pill_btn, draw_ring, draw_text, draw_text_ellipsis, fill_circle,
+    fill_rounded, focus, is_hovered, linear_gradient, media, rgba, stroke_rounded, system_mon,
+    text_muted, text_primary, text_secondary, todo, water, with_alpha, Action, DrawCtx, HitRegion,
+    SlideHitMap, TextBank,
 };
+use crate::system::SystemSnapshot;
+use crate::theme;
 use std::mem::ManuallyDrop;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND};
@@ -16,13 +20,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1GradientStopCollection, ID2D1PathGeometry, ID2D1RadialGradientBrush, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE,
-    D2D1_LAYER_PARAMETERS1, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -49,12 +52,26 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut,
+    WICDecodeMetadataCacheOnLoad,
+};
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STREAM_SEEK_SET};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Controls::MARGINS;
+
+#[derive(Clone, Debug)]
+pub struct ActiveAlert {
+    pub title: String,
+    pub body: String,
+}
 
 pub struct RenderFrameInput<'a> {
     pub metrics: NotchMetrics,
     pub slide_pos: f32,
+    pub slide_vel: f32,
     pub pinned: bool,
     pub show_settings: bool,
     pub reduce_effects: bool,
@@ -62,7 +79,11 @@ pub struct RenderFrameInput<'a> {
     pub data: &'a AppData,
     pub now_ms: u64,
     pub anim_time: f32,
-    pub aurora_phase: f32,
+    pub startup_age: Option<f32>,
+    pub open_bolt_age: Option<f32>,
+    pub close_collapse_age: Option<f32>,
+    pub arc_burst_age: Option<f32>,
+    pub border_pulse_age: Option<f32>,
     pub droplet_age: Option<f32>,
     pub ripples: &'a [ClickRipple],
     pub todo_scroll: f32,
@@ -72,6 +93,10 @@ pub struct RenderFrameInput<'a> {
     pub cpu_samples: &'a [Option<f32>; 60],
     pub ram_samples: &'a [Option<f32>; 60],
     pub sample_head: usize,
+    pub sys: &'a SystemSnapshot,
+    pub media: &'a MediaAudioState,
+    pub active_alert: Option<&'a ActiveAlert>,
+    pub update_msg: Option<&'a str>,
     pub monitor_label: &'a str,
 }
 
@@ -88,45 +113,8 @@ pub fn enable_dwm_transparency(hwnd: HWND) {
     }
 }
 
-pub fn compute_accent_color(mode: AccentMode) -> D2D1_COLOR_F {
-    match mode {
-        AccentMode::Cyan => rgba(0.18, 0.86, 0.98, 1.0),
-        AccentMode::Violet => rgba(0.60, 0.42, 0.98, 1.0),
-        AccentMode::Pink => rgba(0.96, 0.45, 0.72, 1.0),
-        AccentMode::Auto => {
-            // Smoothly shift accent across time of day: cyan (day) -> violet (evening) -> soft pink/cyan (night/dawn)
-            // SAFETY: `GetLocalTime` writes to a stack `SYSTEMTIME`.
-            let lt = unsafe { GetLocalTime() };
-            let h = f32::from(lt.wHour) + f32::from(lt.wMinute) / 60.0;
-            if (6.0..16.0).contains(&h) {
-                let t = (h - 6.0) / 10.0;
-                lerp_col(rgba(0.24, 0.88, 0.98, 1.0), rgba(0.40, 0.65, 0.98, 1.0), t)
-            } else if (16.0..21.0).contains(&h) {
-                let t = (h - 16.0) / 5.0;
-                lerp_col(rgba(0.40, 0.65, 0.98, 1.0), rgba(0.66, 0.42, 0.98, 1.0), t)
-            } else {
-                let t = if h >= 21.0 {
-                    (h - 21.0) / 9.0
-                } else {
-                    (h + 3.0) / 9.0
-                };
-                lerp_col(rgba(0.66, 0.42, 0.98, 1.0), rgba(0.92, 0.46, 0.74, 1.0), t)
-            }
-        }
-    }
-}
-
-fn lerp_col(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
-    let t = t.clamp(0.0, 1.0);
-    rgba(
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-        1.0,
-    )
-}
-
 struct CachedBrushes {
+    collapsed_black: ID2D1SolidColorBrush,
     navy_glass: ID2D1SolidColorBrush,
     border_rim: ID2D1SolidColorBrush,
     inner_highlight: ID2D1SolidColorBrush,
@@ -134,15 +122,15 @@ struct CachedBrushes {
 
 impl CachedBrushes {
     fn new(ctx: &ID2D1DeviceContext) -> windows::core::Result<Self> {
-        let make =
-            |r: f32, g: f32, b: f32, a: f32| -> windows::core::Result<ID2D1SolidColorBrush> {
-                // SAFETY: `CreateSolidColorBrush` is called on a valid `ID2D1DeviceContext`.
-                unsafe { ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None) }
-            };
+        let make = |c: D2D1_COLOR_F| -> windows::core::Result<ID2D1SolidColorBrush> {
+            // SAFETY: `CreateSolidColorBrush` is called on a valid `ID2D1DeviceContext`.
+            unsafe { ctx.CreateSolidColorBrush(&c, None) }
+        };
         Ok(Self {
-            navy_glass: make(0.039, 0.059, 0.118, 0.90)?,
-            border_rim: make(0.85, 0.92, 1.0, 0.18)?,
-            inner_highlight: make(0.90, 0.96, 1.0, 0.24)?,
+            collapsed_black: make(theme::bg_bot(0.99))?,
+            navy_glass: make(theme::panel(0.95))?,
+            border_rim: make(theme::yellow(0.28))?,
+            inner_highlight: make(theme::bolt(0.32))?,
         })
     }
 }
@@ -154,7 +142,7 @@ fn create_text_bank(factory: &IDWriteFactory) -> windows::core::Result<TextBank>
                 align,
                 valign|
      -> windows::core::Result<IDWriteTextFormat> {
-        // SAFETY: `CreateTextFormat` is called on a valid `IDWriteFactory` with null-terminated strings.
+        // SAFETY: `CreateTextFormat` is called on a valid `IDWriteFactory`.
         unsafe {
             let fmt = factory.CreateTextFormat(
                 family,
@@ -238,12 +226,16 @@ pub struct GlassRenderer {
     d2d_factory: ID2D1Factory1,
     d2d_ctx: ID2D1DeviceContext,
     dwrite: IDWriteFactory,
+    wic: IWICImagingFactory,
     dcomp_device: IDCompositionDevice,
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
     swap_chain: IDXGISwapChain1,
     brushes: CachedBrushes,
     text: TextBank,
+    logo_bitmap: Option<ID2D1Bitmap>,
+    thumb_bitmap: Option<ID2D1Bitmap>,
+    thumb_hash: u64,
     width_px: u32,
     height_px: u32,
     dpi: f32,
@@ -255,7 +247,7 @@ impl GlassRenderer {
         let height_px = height_px.max(1);
         let d3d_device = create_d3d11_device()?;
 
-        // SAFETY: All COM interfaces are created sequentially from valid parent interfaces on the UI thread.
+        // SAFETY: Creates D3D11/DXGI/D2D/DWrite/WIC/DComp COM objects on the UI thread.
         unsafe {
             let dxgi_device: IDXGIDevice = d3d_device.cast()?;
             let dxgi_adapter = dxgi_device.GetAdapter()?;
@@ -270,6 +262,13 @@ impl GlassRenderer {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let text = create_text_bank(&dwrite)?;
             let brushes = CachedBrushes::new(&d2d_ctx)?;
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let logo_bitmap = decode_downscaled_thumb(
+                &wic,
+                &d2d_ctx,
+                include_bytes!("../assets/godspeed_logo.png"),
+            );
 
             let swap_desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width_px,
@@ -301,16 +300,36 @@ impl GlassRenderer {
                 d2d_factory,
                 d2d_ctx,
                 dwrite,
+                wic,
                 dcomp_device,
                 _dcomp_target: dcomp_target,
                 _dcomp_visual: dcomp_visual,
                 swap_chain,
                 brushes,
                 text,
+                logo_bitmap,
+                thumb_bitmap: None,
+                thumb_hash: 0,
                 width_px,
                 height_px,
                 dpi,
             })
+        }
+    }
+
+    /// Keeps at most one downscaled (64×64) thumbnail bitmap in GPU memory.
+    pub fn update_thumbnail(&mut self, hash: u64, bytes: Option<&[u8]>) {
+        if hash == 0 {
+            self.thumb_hash = 0;
+            self.thumb_bitmap = None;
+            return;
+        }
+        if hash == self.thumb_hash && self.thumb_bitmap.is_some() {
+            return;
+        }
+        if let Some(raw) = bytes {
+            self.thumb_hash = hash;
+            self.thumb_bitmap = decode_downscaled_thumb(&self.wic, &self.d2d_ctx, raw);
         }
     }
 
@@ -319,7 +338,7 @@ impl GlassRenderer {
         let h = height_px.max(1);
         if (dpi - self.dpi).abs() > 0.1 {
             self.dpi = dpi;
-            // SAFETY: `SetDpi` is called on a valid `ID2D1DeviceContext`.
+            // SAFETY: Sets DPI on valid D2D device context.
             unsafe {
                 self.d2d_ctx.SetDpi(dpi, dpi);
             }
@@ -327,7 +346,7 @@ impl GlassRenderer {
         if w != self.width_px || h != self.height_px {
             self.width_px = w;
             self.height_px = h;
-            // SAFETY: Detaches any bound target before resizing swapchain buffers.
+            // SAFETY: Detaches target before resizing swapchain buffers.
             unsafe {
                 self.d2d_ctx.SetTarget(None);
                 self.swap_chain.ResizeBuffers(
@@ -344,7 +363,7 @@ impl GlassRenderer {
 
     pub fn render(&self, f: &RenderFrameInput<'_>) -> windows::core::Result<SlideHitMap> {
         let mut hits = SlideHitMap::default();
-        // SAFETY: Acquires backbuffer 0, wraps it in a D2D bitmap, draws, presents with vsync, and commits.
+        // SAFETY: Acquires backbuffer, draws scene, presents with vsync, commits DComp.
         unsafe {
             let backbuffer: IDXGISurface = self.swap_chain.GetBuffer(0)?;
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -387,16 +406,18 @@ impl GlassRenderer {
 
     unsafe fn draw_scene(&self, f: &RenderFrameInput<'_>, hits: &mut SlideHitMap) {
         let m = f.metrics;
-        let accent = compute_accent_color(f.data.settings.accent_mode);
+        let accent = theme::yellow(1.0);
         let Some(shape) = build_notch_with_shoulders(&self.d2d_factory, m) else {
             return;
         };
 
-        // 1. Deep navy glass base
-        self.d2d_ctx
-            .FillGeometry(&shape, &self.brushes.navy_glass, None);
+        let base_brush = if m.progress < 0.05 {
+            &self.brushes.collapsed_black
+        } else {
+            &self.brushes.navy_glass
+        };
+        self.d2d_ctx.FillGeometry(&shape, base_brush, None);
 
-        // 2. Clip interior effects & content to exact notch silhouette
         let mut layer_params = D2D1_LAYER_PARAMETERS1 {
             contentBounds: D2D_RECT_F {
                 left: 0.0,
@@ -414,178 +435,163 @@ impl GlassRenderer {
         layer_params.maskTransform.M22 = 1.0;
         self.d2d_ctx.PushLayer(&layer_params, None);
 
-        // Aurora gradient (active when expanded & !reduce_effects)
-        if !f.reduce_effects && m.progress > 0.05 {
-            let ap = f.aurora_phase;
-            let blobs = [
-                (
-                    0.22 + 0.08 * ap.sin(),
-                    0.25 + 0.10 * ap.cos(),
-                    0.44,
-                    0.75,
-                    accent.r,
-                    accent.g,
-                    accent.b,
-                    0.18 * m.progress,
-                ),
-                (
-                    0.60 + 0.10 * (ap * 0.8 + 1.2).cos(),
-                    0.76 + 0.08 * ap.sin(),
-                    0.40,
-                    0.72,
-                    0.56,
-                    0.38,
-                    0.98,
-                    0.15 * m.progress,
-                ),
-                (
-                    0.86 + 0.06 * (ap * 1.1).sin(),
-                    0.30 + 0.12 * (ap * 0.7).cos(),
-                    0.34,
-                    0.62,
-                    0.96,
-                    0.45,
-                    0.72,
-                    0.12 * m.progress,
-                ),
-            ];
-            for (cx, cy, rx, ry, r, g, b, a) in blobs {
-                let px = m.shoulder_r + m.body_w * cx;
-                let py = m.height * cy;
-                let rad_x = m.body_w * rx;
-                let rad_y = m.height * ry;
-                if let Some(glow) = radial_glow(&self.d2d_ctx, px, py, rad_x, rad_y, r, g, b, a) {
-                    self.d2d_ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: d2d_pt!(px, py),
-                            radiusX: rad_x,
-                            radiusY: rad_y,
-                        },
-                        &glow,
+        // Background gradient #1E1309 -> #090604 + faint static speed lines & bolt watermark (5-8%)
+        if m.progress > 0.05 {
+            if let Some(bg_grad) = linear_gradient(
+                &self.d2d_ctx,
+                0.0,
+                0.0,
+                0.0,
+                m.height,
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: theme::bg_top(0.95 * m.progress),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: theme::bg_bot(0.98 * m.progress),
+                    },
+                ],
+            ) {
+                self.d2d_ctx.FillRectangle(
+                    &D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: m.total_w,
+                        bottom: m.height,
+                    },
+                    &bg_grad,
+                );
+            }
+            if let Some(wm) = crate::slides::solid(&self.d2d_ctx, theme::yellow(0.06 * m.progress))
+            {
+                let cx = m.total_w * 0.5;
+                for i in 0..3 {
+                    let y = 52.0 + i as f32 * 48.0;
+                    self.d2d_ctx.DrawLine(
+                        d2d_pt!(m.shoulder_r + 24.0, y + 12.0),
+                        d2d_pt!(m.total_w - m.shoulder_r - 24.0, y - 12.0),
+                        &wm,
+                        1.0,
+                        None,
                     );
                 }
+                self.d2d_ctx.DrawLine(
+                    d2d_pt!(cx + 18.0, 38.0),
+                    d2d_pt!(cx - 10.0, 108.0),
+                    &wm,
+                    3.0,
+                    None,
+                );
+                self.d2d_ctx.DrawLine(
+                    d2d_pt!(cx - 10.0, 108.0),
+                    d2d_pt!(cx + 16.0, 108.0),
+                    &wm,
+                    3.0,
+                    None,
+                );
+                self.d2d_ctx.DrawLine(
+                    d2d_pt!(cx + 16.0, 108.0),
+                    d2d_pt!(cx - 16.0, 182.0),
+                    &wm,
+                    3.0,
+                    None,
+                );
             }
         }
 
-        // Cursor glow
-        if !f.reduce_effects && m.progress > 0.2 {
-            if let Some((hx, hy)) = f.hover {
-                if let Some(cg) = radial_glow(
+        // Slide-change speed trails in scroll direction (250ms)
+        if !f.reduce_effects && m.progress > 0.5 && f.slide_vel.abs() > 0.25 {
+            let dir = -f.slide_vel.signum();
+            let intensity = (f.slide_vel.abs() / 8.0).clamp(0.0, 1.0);
+            for i in 0..3 {
+                let y = 58.0 + i as f32 * 44.0;
+                let len = 80.0 + i as f32 * 30.0;
+                let x0 = m.total_w * 0.5 + dir * 90.0;
+                let x1 = x0 + dir * len;
+                if let Some(trail) = crate::slides::solid(
                     &self.d2d_ctx,
-                    hx,
-                    hy,
-                    110.0,
-                    110.0,
-                    accent.r,
-                    accent.g,
-                    accent.b,
-                    0.10 * m.progress,
+                    if i % 2 == 0 {
+                        theme::yellow(0.36 * intensity)
+                    } else {
+                        theme::orange(0.36 * intensity)
+                    },
                 ) {
-                    self.d2d_ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: d2d_pt!(hx, hy),
-                            radiusX: 110.0,
-                            radiusY: 110.0,
-                        },
-                        &cg,
+                    self.d2d_ctx.DrawLine(
+                        d2d_pt!(x0, y),
+                        d2d_pt!(x1, y - 4.0 * dir),
+                        &trail,
+                        2.0,
+                        None,
                     );
                 }
             }
         }
 
-        // Top glass sheen
-        if let Some(sheen) = linear_gradient(
-            &self.d2d_ctx,
-            0.0,
-            0.0,
-            0.0,
-            m.height.min(84.0),
-            &[
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: rgba(1.0, 1.0, 1.0, 0.085),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: rgba(1.0, 1.0, 1.0, 0.0),
-                },
-            ],
-        ) {
-            self.d2d_ctx.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: m.total_w,
-                    bottom: m.height.min(84.0),
-                },
-                &sheen,
-            );
-        }
-
-        // 3. Collapsed pill content
         if m.progress < 0.40 {
             let a = (1.0 - (m.progress / 0.40)).clamp(0.0, 1.0);
-            let lt = GetLocalTime();
-            let time_str = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
-            let left = m.shoulder_r + 14.0;
-            let right = m.total_w - m.shoulder_r - 14.0;
-            fill_circle(
-                &self.d2d_ctx,
-                left + 4.0,
-                m.height * 0.5,
-                3.0,
-                with_alpha(accent, a),
-            );
-            crate::slides::draw_text(
-                &self.d2d_ctx,
-                &self.text.body,
-                &time_str,
-                D2D_RECT_F {
-                    left: left + 13.0,
-                    top: 0.0,
-                    right: left + 75.0,
-                    bottom: m.height,
-                },
-                text_primary(a),
-            );
-            let goal = f.data.settings.water_goal_ml.max(1);
-            let pct = ((f.data.water.consumed_ml as f32 / goal as f32) * 100.0).round() as u32;
-            crate::slides::draw_text(
-                &self.d2d_ctx,
-                &self.text.caption_right,
-                &format!("💧 {pct}%"),
-                D2D_RECT_F {
-                    left: right - 75.0,
-                    top: 0.0,
-                    right,
-                    bottom: m.height,
-                },
-                text_secondary(a),
-            );
+            self.draw_collapsed(f, accent, a);
         }
 
-        // 4. Expanded panel content
         if m.progress > 0.15 {
             let a = ((m.progress - 0.15) / 0.85).clamp(0.0, 1.0);
             self.draw_expanded(f, accent, a, hits);
         }
 
-        // Click ripples
+        // Click spark burst (180ms, 7 sparks from pointer)
         if !f.reduce_effects {
             for rip in f.ripples {
-                let t = (rip.age / 0.45).clamp(0.0, 1.0);
-                let rad = 6.0 + t * 38.0;
-                if let Some(rb) =
-                    crate::slides::solid(&self.d2d_ctx, with_alpha(accent, (1.0 - t) * 0.35))
+                let t = (rip.age / 0.18).clamp(0.0, 1.0);
+                let fade = 1.0 - t;
+                let rad = 4.0 + t * 24.0;
+                if let Some(sb) = crate::slides::solid(&self.d2d_ctx, theme::bolt(fade * 0.90)) {
+                    for k in 0..7 {
+                        let ang = k as f32 * (std::f32::consts::TAU / 7.0) + 0.25;
+                        let r0 = rad * 0.45;
+                        let r1 = rad * 1.25;
+                        self.d2d_ctx.DrawLine(
+                            d2d_pt!(rip.x + ang.cos() * r0, rip.y + ang.sin() * r0),
+                            d2d_pt!(rip.x + ang.cos() * r1, rip.y + ang.sin() * r1),
+                            &sb,
+                            1.4,
+                            None,
+                        );
+                    }
+                }
+            }
+
+            // Goal / timer / task done short arc burst
+            if let Some(age) = f.arc_burst_age {
+                let t = (age / 0.36).clamp(0.0, 1.0);
+                let r = 18.0 + t * 110.0;
+                if let Some(ab) = crate::slides::solid(&self.d2d_ctx, theme::bolt((1.0 - t) * 0.70))
                 {
                     self.d2d_ctx.DrawEllipse(
                         &D2D1_ELLIPSE {
-                            point: d2d_pt!(rip.x, rip.y),
-                            radiusX: rad,
-                            radiusY: rad,
+                            point: d2d_pt!(m.total_w * 0.5, 16.0),
+                            radiusX: r * 1.4,
+                            radiusY: r * 0.55,
                         },
-                        &rb,
-                        1.5,
+                        &ab,
+                        1.8,
+                        None,
+                    );
+                }
+            }
+
+            // Close (220ms): border light drains to top centre
+            if let Some(age) = f.close_collapse_age {
+                let t = (age / 0.22).clamp(0.0, 1.0);
+                let span = (1.0 - t) * m.body_w * 0.48;
+                if let Some(cb) = crate::slides::solid(&self.d2d_ctx, theme::bolt((1.0 - t) * 0.85))
+                {
+                    let cx = m.total_w * 0.5;
+                    self.d2d_ctx.DrawLine(
+                        d2d_pt!(cx - span, 1.5),
+                        d2d_pt!(cx + span, 1.5),
+                        &cb,
+                        2.0,
                         None,
                     );
                 }
@@ -594,16 +600,266 @@ impl GlassRenderer {
 
         self.d2d_ctx.PopLayer();
 
-        // 5. Thin light border + inner top highlight
-        self.d2d_ctx
-            .DrawGeometry(&shape, &self.brushes.border_rim, 1.0, None);
-        self.d2d_ctx.DrawLine(
-            d2d_pt!(m.shoulder_r, 0.5),
-            d2d_pt!(m.total_w - m.shoulder_r, 0.5),
-            &self.brushes.inner_highlight,
-            1.0,
-            None,
+        // Charged gold border (brightens on hover)
+        if f.hover.is_some() && !f.reduce_effects {
+            if let Some(hb) = crate::slides::solid(&self.d2d_ctx, theme::yellow(0.62)) {
+                self.d2d_ctx.DrawGeometry(&shape, &hb, 1.2, None);
+            }
+        } else {
+            self.d2d_ctx
+                .DrawGeometry(&shape, &self.brushes.border_rim, 1.0, None);
+        }
+        if m.progress > 0.05 {
+            self.d2d_ctx.DrawLine(
+                d2d_pt!(m.shoulder_r, 0.5),
+                d2d_pt!(m.total_w - m.shoulder_r, 0.5),
+                &self.brushes.inner_highlight,
+                1.0,
+                None,
+            );
+        }
+
+        if !f.reduce_effects {
+            // Startup (up to 600ms): three trails shoot in + bolt strikes
+            if let Some(age) = f.startup_age {
+                let t = (age / 0.58).clamp(0.0, 1.0);
+                let x_head = m.total_w * t;
+                for i in 0..3 {
+                    let y = 4.0 + i as f32 * 8.0;
+                    let x_tail = (x_head - (55.0 + i as f32 * 14.0)).max(0.0);
+                    if let Some(tb) =
+                        crate::slides::solid(&self.d2d_ctx, theme::yellow((1.0 - t) * 0.85))
+                    {
+                        self.d2d_ctx.DrawLine(
+                            d2d_pt!(x_tail, y),
+                            d2d_pt!(x_head, y),
+                            &tb,
+                            1.8,
+                            None,
+                        );
+                    }
+                }
+                if let Some(bb) = crate::slides::solid(&self.d2d_ctx, theme::bolt((1.0 - t) * 0.95))
+                {
+                    self.d2d_ctx.DrawLine(
+                        d2d_pt!((x_head - 40.0).max(0.0), 2.0),
+                        d2d_pt!(x_head, 2.0),
+                        &bb,
+                        2.4,
+                        None,
+                    );
+                }
+            }
+            // Open (300ms): two sparks race from top corners and meet at bottom
+            if let Some(age) = f.open_bolt_age {
+                let t = (age / 0.30).clamp(0.0, 1.0);
+                let cx = m.total_w * 0.5;
+                let xl = m.shoulder_r + (cx - m.shoulder_r) * t;
+                let xr = (m.total_w - m.shoulder_r) - (cx - m.shoulder_r) * t;
+                if let Some(sb) = crate::slides::solid(&self.d2d_ctx, theme::bolt((1.0 - t) * 0.90))
+                {
+                    fill_circle(&self.d2d_ctx, xl, m.height - 1.5, 2.6, theme::bolt(1.0 - t));
+                    fill_circle(&self.d2d_ctx, xr, m.height - 1.5, 2.6, theme::bolt(1.0 - t));
+                    self.d2d_ctx.DrawLine(
+                        d2d_pt!((xl - 36.0).max(m.shoulder_r), m.height - 1.5),
+                        d2d_pt!(xl, m.height - 1.5),
+                        &sb,
+                        1.8,
+                        None,
+                    );
+                    self.d2d_ctx.DrawLine(
+                        d2d_pt!((xr + 36.0).min(m.total_w - m.shoulder_r), m.height - 1.5),
+                        d2d_pt!(xr, m.height - 1.5),
+                        &sb,
+                        1.8,
+                        None,
+                    );
+                }
+            }
+            // Charging / reminder border pulse
+            if let Some(age) = f.border_pulse_age {
+                let t = (age / 0.36).clamp(0.0, 1.0);
+                if let Some(pb) =
+                    crate::slides::solid(&self.d2d_ctx, theme::yellow((1.0 - t) * 0.80))
+                {
+                    self.d2d_ctx.DrawGeometry(&shape, &pb, 2.0, None);
+                }
+            }
+        }
+    }
+
+    unsafe fn draw_collapsed(&self, f: &RenderFrameInput<'_>, accent: D2D1_COLOR_F, alpha: f32) {
+        let m = f.metrics;
+        let left = m.shoulder_r + 12.0;
+        let right = m.total_w - m.shoulder_r - 12.0;
+        let cy = m.height * 0.5;
+
+        // Priority 1: Focus timer countdown while running
+        if f.data.focus.running {
+            let rem = f.data.focus.effective_remaining_secs(f.now_ms);
+            fill_circle(
+                &self.d2d_ctx,
+                left + 4.0,
+                cy,
+                3.0,
+                with_alpha(accent, alpha),
+            );
+            draw_text(
+                &self.d2d_ctx,
+                &self.text.caption,
+                "FOCUS",
+                D2D_RECT_F {
+                    left: left + 12.0,
+                    top: 0.0,
+                    right: left + 70.0,
+                    bottom: m.height,
+                },
+                text_secondary(alpha),
+            );
+            draw_text(
+                &self.d2d_ctx,
+                &self.text.caption_right,
+                &format!("{:02}:{:02}", rem / 60, rem % 60),
+                D2D_RECT_F {
+                    left: right - 60.0,
+                    top: 0.0,
+                    right,
+                    bottom: m.height,
+                },
+                with_alpha(accent, alpha),
+            );
+            return;
+        }
+
+        // Priority 2: Active media (thumbnail left, title, animated decorative bars right)
+        if f.media.media_active {
+            let art_r = D2D_RECT_F {
+                left,
+                top: cy - 9.0,
+                right: left + 18.0,
+                bottom: cy + 9.0,
+            };
+            if let Some(bmp) = &self.thumb_bitmap {
+                ID2D1RenderTarget::DrawBitmap(
+                    &self.d2d_ctx,
+                    bmp,
+                    Some(&art_r),
+                    alpha,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            } else {
+                fill_rounded(&self.d2d_ctx, art_r, 4.0, with_alpha(accent, 0.25 * alpha));
+            }
+            let bar_zone_l = right - 18.0;
+            let d_tmp = DrawCtx {
+                ctx: &self.d2d_ctx,
+                factory: &self.d2d_factory,
+                dwrite: &self.dwrite,
+                text: &self.text,
+                accent,
+                alpha,
+                hover: None,
+                reduce_effects: f.reduce_effects,
+                data: f.data,
+                now_ms: f.now_ms,
+                anim_time: f.anim_time,
+                droplet_age: None,
+                todo_scroll: 0.0,
+                active_input: None,
+                input_text: "",
+                custom_interval_mins: 30,
+                cpu_samples: f.cpu_samples,
+                ram_samples: f.ram_samples,
+                sample_head: f.sample_head,
+                sys: f.sys,
+                media: f.media,
+                update_msg: f.update_msg,
+                monitor_label: f.monitor_label,
+            };
+            draw_text_ellipsis(
+                &d_tmp,
+                &self.text.caption,
+                &f.media.title,
+                D2D_RECT_F {
+                    left: art_r.right + 7.0,
+                    top: 0.0,
+                    right: bar_zone_l - 6.0,
+                    bottom: m.height,
+                },
+                text_primary(alpha),
+            );
+            // Slanted equalizer bars (stop when paused or reduce_effects)
+            for i in 0..3 {
+                let h = if f.media.playing && !f.reduce_effects {
+                    4.0 + ((f.anim_time * 7.5 + i as f32 * 1.9).sin() * 0.5 + 0.5) * 9.0
+                } else {
+                    4.0
+                };
+                let bx = bar_zone_l + i as f32 * 5.0;
+                let col = match i {
+                    0 => theme::yellow(alpha),
+                    1 => theme::orange(alpha),
+                    _ => theme::deep_orange(alpha),
+                };
+                fill_rounded(
+                    &self.d2d_ctx,
+                    D2D_RECT_F {
+                        left: bx,
+                        top: cy - h * 0.5,
+                        right: bx + 3.0,
+                        bottom: cy + h * 0.5,
+                    },
+                    1.5,
+                    col,
+                );
+            }
+            return;
+        }
+
+        // Priority 3: Idle (time left, water ring right)
+        let lt = GetLocalTime();
+        let time_str = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
+        draw_text(
+            &self.d2d_ctx,
+            &self.text.body,
+            &time_str,
+            D2D_RECT_F {
+                left: left + 2.0,
+                top: 0.0,
+                right: left + 65.0,
+                bottom: m.height,
+            },
+            text_primary(alpha),
         );
+        let goal = f.data.settings.water_goal_ml.max(1);
+        let frac = (f.data.water.consumed_ml as f32 / goal as f32).clamp(0.0, 1.0);
+        let d_ring = DrawCtx {
+            ctx: &self.d2d_ctx,
+            factory: &self.d2d_factory,
+            dwrite: &self.dwrite,
+            text: &self.text,
+            accent,
+            alpha,
+            hover: None,
+            reduce_effects: true,
+            data: f.data,
+            now_ms: f.now_ms,
+            anim_time: f.anim_time,
+            droplet_age: None,
+            todo_scroll: 0.0,
+            active_input: None,
+            input_text: "",
+            custom_interval_mins: 30,
+            cpu_samples: f.cpu_samples,
+            ram_samples: f.ram_samples,
+            sample_head: f.sample_head,
+            sys: f.sys,
+            media: f.media,
+            update_msg: None,
+            monitor_label: f.monitor_label,
+        };
+        draw_ring(&d_ring, right - 9.0, cy, 7.0, 2.0, frac, false);
     }
 
     unsafe fn draw_expanded(
@@ -618,20 +874,21 @@ impl GlassRenderer {
         let right = m.total_w - m.shoulder_r - 18.0;
         let header_h = 30.0;
 
-        // Header bar: Slide title on left, Pin + Settings buttons on right
-        let title_str = if f.show_settings {
+        let title_str = if f.active_alert.is_some() {
+            "ALERT"
+        } else if f.show_settings {
             "SETTINGS"
         } else {
             match f.data.active_slide {
-                0 => "CLOCK",
-                1 => "HYDRATION",
-                2 => "REMINDERS",
+                0 => "MEDIA & VOLUME",
+                1 => "HOME",
+                2 => "HYDRATION",
                 3 => "FOCUS TIMER",
-                4 => "SYSTEM MONITOR",
-                _ => "TO-DO LIST",
+                4 => "TO-DO LIST",
+                _ => "SYSTEM MONITOR",
             }
         };
-        crate::slides::draw_text(
+        draw_text(
             &self.d2d_ctx,
             &self.text.label,
             &format!("GODSPEED NOTCH  ·  {title_str}"),
@@ -685,7 +942,6 @@ impl GlassRenderer {
             action: Action::ToggleSettings,
         });
 
-        // Content area
         let content_area = D2D_RECT_F {
             left,
             top: 34.0,
@@ -713,13 +969,60 @@ impl GlassRenderer {
             cpu_samples: f.cpu_samples,
             ram_samples: f.ram_samples,
             sample_head: f.sample_head,
+            sys: f.sys,
+            media: f.media,
+            update_msg: f.update_msg,
             monitor_label: f.monitor_label,
         };
 
-        if f.show_settings {
-            settings::draw(&d, content_area, hits);
+        if let Some(alert) = f.active_alert {
+            let card = D2D_RECT_F {
+                left: content_area.left + 12.0,
+                top: content_area.top + 18.0,
+                right: content_area.right - 12.0,
+                bottom: content_area.bottom - 18.0,
+            };
+            draw_glass_card(&self.d2d_ctx, card, 16.0, alpha);
+            draw_text_ellipsis(
+                &d,
+                &self.text.title,
+                &alert.title,
+                D2D_RECT_F {
+                    left: card.left + 20.0,
+                    top: card.top + 18.0,
+                    right: card.right - 120.0,
+                    bottom: card.top + 48.0,
+                },
+                with_alpha(accent, alpha),
+            );
+            draw_text_ellipsis(
+                &d,
+                &self.text.body,
+                &alert.body,
+                D2D_RECT_F {
+                    left: card.left + 20.0,
+                    top: card.top + 52.0,
+                    right: card.right - 120.0,
+                    bottom: card.bottom - 18.0,
+                },
+                text_primary(alpha),
+            );
+            draw_pill_btn(
+                &d,
+                D2D_RECT_F {
+                    left: card.right - 108.0,
+                    top: (card.top + card.bottom) * 0.5 - 16.0,
+                    right: card.right - 20.0,
+                    bottom: (card.top + card.bottom) * 0.5 + 16.0,
+                },
+                "Dismiss",
+                true,
+                Action::DismissAlert,
+                hits,
+            );
+        } else if f.show_settings {
+            settings::draw(&d, content_area, self.logo_bitmap.as_ref(), hits);
         } else {
-            // Slide carousel with horizontal spring offset + fade + slight parallax
             self.d2d_ctx
                 .PushAxisAlignedClip(&content_area, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             let slide_w = content_area.right - content_area.left;
@@ -737,26 +1040,24 @@ impl GlassRenderer {
                     right: content_area.right + dx,
                     bottom: content_area.bottom,
                 };
-                let mut sd = DrawCtx { alpha: fade, ..d };
-                let _ = &mut sd;
+                let sd = DrawCtx { alpha: fade, ..d };
                 match idx {
-                    0 => clock::draw(&sd, slide_rect),
-                    1 => water::draw(&sd, slide_rect, hits),
-                    2 => notifications::draw(&sd, slide_rect, hits),
+                    0 => media::draw(&sd, slide_rect, self.thumb_bitmap.as_ref(), hits),
+                    1 => clock::draw(&sd, slide_rect),
+                    2 => water::draw(&sd, slide_rect, hits),
                     3 => focus::draw(&sd, slide_rect, hits),
-                    4 => system_mon::draw(&sd, slide_rect),
-                    _ => todo::draw(&sd, slide_rect, hits),
+                    4 => todo::draw(&sd, slide_rect, hits),
+                    _ => system_mon::draw(&sd, slide_rect),
                 }
             }
             self.d2d_ctx.PopAxisAlignedClip();
         }
 
-        // Bottom clickable slide dots
         let dot_y = m.height - 13.0;
         let cx = m.total_w * 0.5;
         for i in 0..6 {
             let dx = cx + (i as f32 - 2.5) * 16.0;
-            let active = !f.show_settings && i == f.data.active_slide;
+            let active = !f.show_settings && f.active_alert.is_none() && i == f.data.active_slide;
             let dot_hit = D2D_RECT_F {
                 left: dx - 7.0,
                 top: dot_y - 8.0,
@@ -801,18 +1102,22 @@ fn draw_header_chip(
     alpha: f32,
 ) {
     let fill = if active {
-        with_alpha(accent, 0.24 * alpha)
+        theme::orange(0.26 * alpha)
+    } else if hovered {
+        theme::yellow(0.14 * alpha)
     } else {
-        rgba(1.0, 1.0, 1.0, if hovered { 0.12 } else { 0.06 } * alpha)
+        theme::panel(0.80 * alpha)
     };
     let border = if active {
-        with_alpha(accent, 0.48 * alpha)
+        theme::bolt(0.65 * alpha)
+    } else if hovered {
+        theme::yellow(0.55 * alpha)
     } else {
-        rgba(1.0, 1.0, 1.0, 0.10 * alpha)
+        theme::orange(0.28 * alpha)
     };
     fill_rounded(ctx, rect, 7.0, fill);
     stroke_rounded(ctx, rect, 7.0, border, 1.0);
-    crate::slides::draw_text(
+    draw_text(
         ctx,
         fmt,
         label,
@@ -825,8 +1130,6 @@ fn draw_header_chip(
     );
 }
 
-/// Builds a top-flat notch silhouette with smooth concave shoulders joining `y = 0`
-/// and rounded bottom corners.
 fn build_notch_with_shoulders(
     factory: &ID2D1Factory1,
     m: NotchMetrics,
@@ -883,50 +1186,46 @@ fn build_notch_with_shoulders(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn radial_glow(
+fn decode_downscaled_thumb(
+    wic: &IWICImagingFactory,
     ctx: &ID2D1DeviceContext,
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    r: f32,
-    g: f32,
-    b: f32,
-    a: f32,
-) -> Option<ID2D1Brush> {
-    let stops = [
-        D2D1_GRADIENT_STOP {
-            position: 0.0,
-            color: rgba(r, g, b, a),
-        },
-        D2D1_GRADIENT_STOP {
-            position: 1.0,
-            color: rgba(r, g, b, 0.0),
-        },
-    ];
-    // SAFETY: Creates a radial gradient brush on a valid D2D device context.
+    bytes: &[u8],
+) -> Option<ID2D1Bitmap> {
+    // SAFETY: Decodes and scales thumbnail to 64×64 PBGRA using WIC, then uploads one D2D bitmap.
     unsafe {
-        let col: ID2D1GradientStopCollection = ID2D1RenderTarget::CreateGradientStopCollection(
-            ctx,
-            &stops,
-            D2D1_GAMMA_2_2,
-            D2D1_EXTEND_MODE_CLAMP,
-        )
-        .ok()?;
-        let brush: ID2D1RadialGradientBrush = ctx
-            .CreateRadialGradientBrush(
-                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                    center: d2d_pt!(cx, cy),
-                    gradientOriginOffset: d2d_pt!(0.0, 0.0),
-                    radiusX: rx,
-                    radiusY: ry,
-                },
+        let stream =
+            CreateStreamOnHGlobal(windows::Win32::Foundation::HGLOBAL::default(), true).ok()?;
+        let mut written = 0u32;
+        stream
+            .Write(
+                bytes.as_ptr().cast(),
+                bytes.len() as u32,
+                Some(&mut written),
+            )
+            .ok()
+            .ok()?;
+        stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+
+        let decoder = wic
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler
+            .Initialize(&frame, 64, 64, WICBitmapInterpolationModeFant)
+            .ok()?;
+        let converter = wic.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &scaler,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
                 None,
-                &col,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
             )
             .ok()?;
-        brush.cast().ok()
+        ID2D1RenderTarget::CreateBitmapFromWicBitmap(ctx, &converter, None).ok()
     }
 }
 

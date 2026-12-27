@@ -8,22 +8,15 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
+    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_BINARY, REG_SZ,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 pub const SCHEMA_VERSION: u32 = 1;
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const STARTUP_APPROVED_KEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const APP_VALUE_NAME: &str = "GodspeedNotch";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum AccentMode {
-    #[default]
-    Auto,
-    Cyan,
-    Violet,
-    Pink,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsData {
@@ -31,9 +24,12 @@ pub struct SettingsData {
     pub water_interval_mins: u32,
     pub break_interval_mins: u32,
     pub reduce_effects: bool,
-    pub accent_mode: AccentMode,
     pub monitor_name: Option<String>,
     pub start_with_windows: bool,
+    #[serde(default)]
+    pub startup_initialized: bool,
+    #[serde(default)]
+    pub water_show_history: bool,
 }
 
 impl Default for SettingsData {
@@ -43,9 +39,10 @@ impl Default for SettingsData {
             water_interval_mins: 45,
             break_interval_mins: 60,
             reduce_effects: false,
-            accent_mode: AccentMode::Auto,
             monitor_name: None,
-            start_with_windows: false,
+            start_with_windows: true,
+            startup_initialized: false,
+            water_show_history: false,
         }
     }
 }
@@ -325,13 +322,32 @@ pub fn save_to_path(path: &Path, data: &AppData) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn installed_exe_path() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA").map(|p| {
+        PathBuf::from(p)
+            .join("Programs")
+            .join("GodspeedNotch")
+            .join("godspeed-notch.exe")
+    })
+}
+
 pub fn load_app_data() -> AppData {
     let today = local_date_key();
     let mut data = match data_path() {
         Some(path) => load_from_path(&path, &today),
         None => AppData::new_with_today(today),
     };
-    data.settings.start_with_windows = is_startup_enabled();
+    if !data.settings.startup_initialized {
+        let target_exe = installed_exe_path()
+            .filter(|p| p.exists())
+            .or_else(|| env::current_exe().ok());
+        let _ = set_startup_enabled_for(true, target_exe.as_deref());
+        data.settings.startup_initialized = true;
+        data.settings.start_with_windows = is_startup_enabled();
+        save_app_data(&data);
+    } else {
+        data.settings.start_with_windows = is_startup_enabled();
+    }
     data
 }
 
@@ -355,7 +371,7 @@ pub fn local_date_key() -> String {
 }
 
 pub fn is_startup_enabled() -> bool {
-    // SAFETY: Opens HKCU Run key read-only and closes handle immediately.
+    // SAFETY: Opens HKCU Run and StartupApproved\Run keys read-only and closes handles immediately.
     unsafe {
         let mut hkey = HKEY::default();
         let subkey = HSTRING::from(RUN_KEY);
@@ -364,13 +380,47 @@ pub fn is_startup_enabled() -> bool {
             return false;
         }
         let value_name = HSTRING::from(APP_VALUE_NAME);
-        let status = RegQueryValueExW(hkey, &value_name, None, None, None, None);
+        let run_exists =
+            RegQueryValueExW(hkey, &value_name, None, None, None, None) == ERROR_SUCCESS;
         let _ = RegCloseKey(hkey);
-        status == ERROR_SUCCESS
+        if !run_exists {
+            return false;
+        }
+
+        // Respect Task Manager Startup tab disable state (StartupApproved\Run byte 0 != 0x02/0x06)
+        let mut h_app = HKEY::default();
+        let app_sub = HSTRING::from(STARTUP_APPROVED_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &app_sub, Some(0), KEY_READ, &mut h_app)
+            == ERROR_SUCCESS
+        {
+            let mut buf = [0u8; 12];
+            let mut sz = buf.len() as u32;
+            let mut reg_ty = REG_BINARY;
+            let st = RegQueryValueExW(
+                h_app,
+                &value_name,
+                None,
+                Some(&mut reg_ty),
+                Some(buf.as_mut_ptr()),
+                Some(&mut sz),
+            );
+            let _ = RegCloseKey(h_app);
+            if st == ERROR_SUCCESS && sz >= 1 && (buf[0] & 0x01) != 0 {
+                return false;
+            }
+        }
+        true
     }
 }
 
 pub fn set_startup_enabled(enable: bool) -> bool {
+    let target = installed_exe_path()
+        .filter(|p| p.exists())
+        .or_else(|| env::current_exe().ok());
+    set_startup_enabled_for(enable, target.as_deref())
+}
+
+pub fn set_startup_enabled_for(enable: bool, exe_path: Option<&Path>) -> bool {
     // SAFETY: Opens HKCU Run key with write access, sets or deletes our app value, and closes handle.
     unsafe {
         let mut hkey = HKEY::default();
@@ -381,11 +431,24 @@ pub fn set_startup_enabled(enable: bool) -> bool {
         }
         let value_name = HSTRING::from(APP_VALUE_NAME);
         let ok = if enable {
-            if let Ok(exe_path) = env::current_exe() {
+            if let Some(exe_path) = exe_path {
                 let quoted = format!("\"{}\"", exe_path.display());
                 let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
                 let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
-                RegSetValueExW(hkey, &value_name, Some(0), REG_SZ, Some(bytes)) == ERROR_SUCCESS
+                let set_ok = RegSetValueExW(hkey, &value_name, Some(0), REG_SZ, Some(bytes))
+                    == ERROR_SUCCESS;
+                if set_ok {
+                    // Clear any Task Manager disabled state when explicitly re-enabled
+                    let mut h_app = HKEY::default();
+                    let app_sub = HSTRING::from(STARTUP_APPROVED_KEY);
+                    if RegOpenKeyExW(HKEY_CURRENT_USER, &app_sub, Some(0), KEY_WRITE, &mut h_app)
+                        == ERROR_SUCCESS
+                    {
+                        let _ = RegDeleteValueW(h_app, &value_name);
+                        let _ = RegCloseKey(h_app);
+                    }
+                }
+                set_ok
             } else {
                 false
             }

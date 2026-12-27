@@ -49,15 +49,26 @@ LOOK
 - Segoe UI Variable with fallback, generous spacing, readable on bright and dark wallpapers
 - The system acrylic backdrop normally turns solid on inactive windows and its API is missing on Windows 10. Test this first. If real blur is unreliable, paint a translucent glass look and say so. Never steal focus to keep blur.
 
-SLIDES
-Mouse wheel moves exactly one slide per gesture (accumulate deltas, short cooldown). Spring, fade and slight parallax. Clickable dots; arrow keys when focused.
+SLIDES (OVERRIDDEN)
+Mouse wheel moves exactly one slide per gesture (signed i16 delta, accumulation, gesture lock and cooldown; both directions on mouse and touchpad). Spring, fade and slight parallax. Clickable dots; arrow keys when focused.
+Open on Media while something is playing, otherwise Home.
 
-1. Clock: large rolling digits, date, greeting by time of day, glowing seconds ring
-2. Water: configurable daily goal, consumed, remaining and percentage; +250 ml, +500 ml, undo (never negative); liquid wave, droplet ripple, goal celebration; 7-day graph; resets at local midnight, keeps history, survives sleep, restarts and time-zone changes
-3. Notifications: water, break and custom reminders as glass cards with slide-in and swipe-to-dismiss; form to create custom reminders; in-app only. Explain permission and registration needs before adding Windows system notifications.
-4. Focus timer: 25/5, ring, start, pause, resume, reset, skip; based on stored end time, correct after sleep or restart; one completion alert
-5. System monitor: CPU (GetSystemTimes) and RAM (GlobalMemoryStatusEx) graphs; sample once a second only while this slide is visible; show gaps as gaps
-6. To-do: add, complete, undo completion, delete; scrolls inside the panel (wheel over the list scrolls the list, not the slides); long names truncate; empty state
+1. Media + Volume: GlobalSystemMediaTransportControlsSessionManager + IAudioEndpointVolume; event-driven; "Nothing playing" when idle
+2. Home: time, date, greeting, seconds ring, and summary (water left, next task, timer)
+3. Water: configurable daily goal, consumed, remaining and percentage; +250 ml, +500 ml, undo (never negative); liquid wave, droplet ripple, goal celebration; 7-day graph behind a toggle; resets at local midnight, keeps history, survives sleep, restarts and time-zone changes
+4. Focus timer: 25/5, ring, start, pause, resume, reset, skip; based on stored end time, correct after sleep or restart; one completion alert; countdown shows in collapsed notch while running
+5. To-do: add, complete, undo completion, delete; scrolls inside the panel (wheel over the list scrolls the list, not the slides); long names truncate; empty state
+6. System monitor: CPU %, RAM used/total in GB and %, both graphs, free disk, uptime, battery; sample once a second only while visible; show gaps as gaps; show errors, not blank space
+
+ALERTS & REMINDERS
+- Reminders slide removed; reminder creation and management live in Settings (existing reminder data preserved).
+- Due reminders, battery charging started, and battery <= 20% briefly expand the notch with a dismissible card without stealing focus; suppressed over fullscreen apps and shown afterwards.
+
+WINDOWS APP & INSTALLER
+- No console window; app icon and version info; --install / --uninstall per user to %LOCALAPPDATA%\Programs\GodspeedNotch; Start Menu shortcut & Installed Apps entry; Start with Windows on by default.
+
+MEMORY & CPU LIMITS
+- Stay within 65 MB collapsed and 80 MB expanded with media playing (one downscaled thumbnail only). CPU < 3% while animating, ~0% when idle.
 
 Before building any text field, propose the simplest reliable method, including IME support.
 

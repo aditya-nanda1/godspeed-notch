@@ -131,37 +131,95 @@ impl ImeTextField {
 
 pub struct WheelSlideNavigator {
     accum: i32,
+    last_event: Option<Instant>,
     last_step: Option<Instant>,
+    locked_dir: i32,
 }
 
 impl WheelSlideNavigator {
     pub const fn new() -> Self {
         Self {
             accum: 0,
+            last_event: None,
             last_step: None,
+            locked_dir: 0,
         }
     }
 
-    /// Accumulates mouse wheel deltas and emits at most one slide step (`-1` or `+1`)
-    /// per gesture with a 220 ms cooldown.
+    /// Accumulates signed `i16` mouse/touchpad wheel deltas and emits at most one slide
+    /// step (`-1` or `+1`) per gesture with direction-reversal reset and 240 ms cooldown.
     pub fn on_wheel(&mut self, delta: i32) -> i32 {
-        let now = Instant::now();
+        self.on_wheel_at(delta, Instant::now())
+    }
+
+    pub fn on_wheel_at(&mut self, delta: i32, now: Instant) -> i32 {
+        if delta == 0 {
+            return 0;
+        }
+        let dir = delta.signum();
+
+        // Reset accumulation if idle > 350ms or if the user reversed scroll direction
+        if let Some(prev_ev) = self.last_event {
+            if now.duration_since(prev_ev).as_millis() > 350 {
+                self.accum = 0;
+                self.locked_dir = 0;
+            }
+        }
+        if self.accum != 0 && self.accum.signum() != dir {
+            self.accum = 0;
+        }
+        if self.locked_dir != 0 && self.locked_dir != dir {
+            // Reversing direction immediately unlocks the previous gesture lock
+            self.locked_dir = 0;
+            self.last_step = None;
+        }
+        self.last_event = Some(now);
+
         if let Some(last) = self.last_step {
-            if now.duration_since(last).as_millis() < 220 {
+            if now.duration_since(last).as_millis() < 240 && self.locked_dir == dir {
                 return 0;
             }
         }
+
         self.accum += delta;
         if self.accum >= 120 {
             self.accum = 0;
             self.last_step = Some(now);
-            -1 // wheel up -> previous slide
+            self.locked_dir = dir;
+            -1 // wheel up / left -> previous slide
         } else if self.accum <= -120 {
             self.accum = 0;
             self.last_step = Some(now);
-            1 // wheel down -> next slide
+            self.locked_dir = dir;
+            1 // wheel down / right -> next slide
         } else {
             0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WheelSlideNavigator;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn wheel_moves_one_slide_both_directions_and_locks_cooldown() {
+        let mut nav = WheelSlideNavigator::new();
+        let t0 = Instant::now();
+
+        // Scroll forward (negative delta = down)
+        assert_eq!(nav.on_wheel_at(-120, t0), 1);
+        // Residual inertia within 240ms cooldown is ignored
+        assert_eq!(nav.on_wheel_at(-120, t0 + Duration::from_millis(80)), 0);
+
+        // Immediate reverse scroll (positive delta = up) unlocks and moves back
+        assert_eq!(nav.on_wheel_at(120, t0 + Duration::from_millis(120)), -1);
+
+        // Touchpad small deltas accumulate to one step
+        let t1 = t0 + Duration::from_millis(600);
+        assert_eq!(nav.on_wheel_at(40, t1), 0);
+        assert_eq!(nav.on_wheel_at(50, t1 + Duration::from_millis(20)), 0);
+        assert_eq!(nav.on_wheel_at(40, t1 + Duration::from_millis(40)), -1);
     }
 }

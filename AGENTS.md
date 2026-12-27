@@ -1,18 +1,19 @@
 # Godspeed Notch engineering specification
 
-Godspeed Notch is an offline, privacy-friendly, native Windows 11 x64 floating notch, written in Rust. The visual identity is Hyperglass, with compact and expanded states, a top-centre placement, honest system data, graceful unsupported-feature states, and low idle resource use.
+Godspeed Notch is an offline, privacy-friendly, native Windows 10/11 x64 top-centre notch, written in Rust. The visual identity is Hyperglass with a solid near-black collapsed pill and an expanded 6-slide panel.
 
 ## Requirements
-- Use Rust, the official `windows` crate, and native Windows APIs. Do not use web UI frameworks, .NET, Tokio, or unnecessary dependencies.
-- Keep OS access separate from rendering. Never fabricate system values or claim hardware tests that were not run.
-- Show time, active media metadata where supported, and a configurable water reminder in the collapsed notch. Expanded view should show CPU, a 60-second CPU history, RAM, and top five processes; GPU, connectivity, brightness, battery, and media controls must report availability honestly.
-- Use system APIs for data. Poll system statistics only while expanded. Handle unsupported hardware and permission failures without crashing.
-- Persist settings beneath `%APPDATA%\GodspeedNotch`. No telemetry, network access, admin requirement, keyboard hooks, or process termination.
-- Provide tray controls, single-instance behaviour, DPI-aware placement, graceful shutdown, accessible reduced effects, release optimization, documentation, and tagged Windows x64 release automation.
-- Do not report performance targets without measurements. Do not claim release readiness for features that remain unavailable.
+- Use Rust, the official `windows` crate, `serde`, `serde_json`, and native Windows APIs. Do not use web UI frameworks, .NET, Tokio, or unapproved dependencies.
+- Keep OS access separate from rendering. Never fabricate system values or claim tests that were not run.
+- Collapsed notch priority: Focus timer countdown when running, then active media (thumbnail left, animated bars right), then idle (time left, water ring right).
+- Expanded view has 6 slides in order: 1. Media + Volume, 2. Home (Clock/Summary), 3. Water, 4. Focus, 5. To-Do, 6. System Monitor (CPU %, CPU/RAM graphs, RAM used/total GB & %, free disk, uptime, battery).
+- Alerts (due reminders, battery charging started, battery <= 20%) briefly expand the notch with a dismissible card without stealing focus, suppressed over fullscreen apps.
+- Persist settings and data beneath `%APPDATA%\GodspeedNotch\data.json` with atomic write. No telemetry, network access, admin requirement, or keyboard hooks.
+- Provide `--install` / `--uninstall` per-user to `%LOCALAPPDATA%\Programs\GodspeedNotch` (Start Menu shortcut, Installed Apps entry, Start with Windows on by default unless disabled by user).
+- Keep private memory within 65 MB collapsed / 80 MB expanded with media playing (one downscaled thumbnail only), CPU ~0% idle and <3% animating.
 
 ## Build and validation
-Target `x86_64-pc-windows-msvc`. Run `cargo fmt`, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo build --release` after meaningful milestones. Document hardware-dependent and API-limited features and provide manual verification steps.
+Target `x86_64-pc-windows-msvc`. Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `cargo build --release` after each stage.
 
 ## Product identity
 Name: GODSPEED NOTCH. Tagline: THE FUTURE, DECODED. Use a restrained dark glass surface, a single cyan accent, Segoe UI typography, rounded geometry, and readable contrast.
