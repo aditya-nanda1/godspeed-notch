@@ -1,10 +1,11 @@
 #![windows_subsystem = "windows"]
 
-mod app;
-mod system;
+mod animation;
+mod renderer;
+mod window;
 
 fn main() {
-    if let Err(error) = app::run() {
+    if let Err(error) = window::run() {
         eprintln!("Godspeed Notch failed to start: {error}");
     }
 }
