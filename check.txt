@@ -1,0 +1,301 @@
+    Checking godspeed-notch v0.1.0 (C:\Users\nanda\Desktop\PlaySpeed\Notch)
+error[E0432]: unresolved import `windows::Win32::System::SystemInformation::GetSystemTimes`
+ --> src\system.rs:8:5
+  |
+8 |     GetSystemTimes, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+  |     ^^^^^^^^^^^^^^ no `GetSystemTimes` in `Win32::System::SystemInformation`
+  |
+help: a similar name exists in the module
+  |
+8 -     GetSystemTimes, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+8 +     GetSystemTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+  |
+
+error[E0425]: cannot find function, tuple struct or tuple variant `COLORREF` in module `windows::Win32::Graphics::Gdi`
+    --> src\app.rs:75:44
+     |
+  75 |             windows::Win32::Graphics::Gdi::COLORREF(0),
+     |                                            ^^^^^^^^ not found in `windows::Win32::Graphics::Gdi`
+     |
+note: similarly named constant `COLORRES` defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\Graphics\Gdi\mod.rs:2559:1
+     |
+2559 | pub const COLORRES: GET_DEVICE_CAPS_INDEX = GET_DEVICE_CAPS_INDEX(108u32);
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+     |
+  75 -             windows::Win32::Graphics::Gdi::COLORREF(0),
+  75 +             windows::Win32::Graphics::Gdi::COLORRES(0),
+     |
+
+error[E0425]: cannot find function, tuple struct or tuple variant `COLORREF` in module `windows::Win32::Graphics::Gdi`
+    --> src\app.rs:180:40
+     |
+ 180 |         windows::Win32::Graphics::Gdi::COLORREF(0x001b1714),
+     |                                        ^^^^^^^^ not found in `windows::Win32::Graphics::Gdi`
+     |
+note: similarly named constant `COLORRES` defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\Graphics\Gdi\mod.rs:2559:1
+     |
+2559 | pub const COLORRES: GET_DEVICE_CAPS_INDEX = GET_DEVICE_CAPS_INDEX(108u32);
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+     |
+ 180 -         windows::Win32::Graphics::Gdi::COLORREF(0x001b1714),
+ 180 +         windows::Win32::Graphics::Gdi::COLORRES(0x001b1714),
+     |
+
+error[E0425]: cannot find function, tuple struct or tuple variant `COLORREF` in module `windows::Win32::Graphics::Gdi`
+    --> src\app.rs:185:62
+     |
+ 185 |     let _ = SetTextColor(hdc, windows::Win32::Graphics::Gdi::COLORREF(0x00f7f4ef));
+     |                                                              ^^^^^^^^ not found in `windows::Win32::Graphics::Gdi`
+     |
+note: similarly named constant `COLORRES` defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\Graphics\Gdi\mod.rs:2559:1
+     |
+2559 | pub const COLORRES: GET_DEVICE_CAPS_INDEX = GET_DEVICE_CAPS_INDEX(108u32);
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+     |
+ 185 -     let _ = SetTextColor(hdc, windows::Win32::Graphics::Gdi::COLORREF(0x00f7f4ef));
+ 185 +     let _ = SetTextColor(hdc, windows::Win32::Graphics::Gdi::COLORRES(0x00f7f4ef));
+     |
+
+warning: unused import: `std::ffi::c_void`
+ --> src\app.rs:2:5
+  |
+2 | use std::ffi::c_void;
+  |     ^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::mem::size_of`
+ --> src\app.rs:3:5
+  |
+3 | use std::mem::size_of;
+  |     ^^^^^^^^^^^^^^^^^
+
+warning: unused import: `POINT`
+ --> src\app.rs:7:68
+  |
+7 | use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+  |                                                                    ^^^^^
+
+warning: unused import: `SelectObject`
+  --> src\app.rs:10:21
+   |
+10 |     InvalidateRect, SelectObject, SetBkMode, SetTextColor, TextOutW, HBRUSH, HGDIOBJ, PAINTSTRUCT,
+   |                     ^^^^^^^^^^^^
+
+error[E0308]: mismatched types
+   --> src\app.rs:67:13
+    |
+ 56 |         let hwnd = CreateWindowExW(
+    |                    --------------- arguments to this function are incorrect
+...
+ 67 |             instance,
+    |             ^^^^^^^^ expected `Option<HINSTANCE>`, found `HINSTANCE`
+    |
+    = note: expected enum `Option<HINSTANCE>`
+             found struct `HINSTANCE`
+note: function defined here
+   --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\UI\WindowsAndMessaging\mod.rs:430:15
+    |
+430 | pub unsafe fn CreateWindowExW<P1, P2>(dwexstyle: WINDOW_EX_STYLE, lpclassname: P1, lpwindowname: P2, dwstyle: WINDOW_STYLE, x: i32,...
+    |               ^^^^^^^^^^^^^^^
+help: try wrapping the expression in `Some`
+    |
+ 67 |             Some(instance),
+    |             +++++        +
+
+error[E0609]: no field `0` on type `Result<HWND, windows::windows_core::Error>`
+  --> src\app.rs:70:17
+   |
+70 |         if hwnd.0 == 0 {
+   |                 ^ unknown field
+   |
+help: one of the expressions' fields has a field of the same name
+   |
+70 |         if hwnd.unwrap().0 == 0 {
+   |                 +++++++++
+
+error[E0308]: mismatched types
+    --> src\app.rs:74:13
+     |
+  73 |         SetLayeredWindowAttributes(
+     |         -------------------------- arguments to this function are incorrect
+  74 |             hwnd,
+     |             ^^^^ expected `HWND`, found `Result<HWND, Error>`
+     |
+     = note: expected struct `HWND`
+                  found enum `Result<HWND, windows::windows_core::Error>`
+note: function defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\UI\WindowsAndMessaging\mod.rs:2147:15
+     |
+2147 | pub unsafe fn SetLayeredWindowAttributes(hwnd: super::super::Foundation::HWND, crkey: super::super::Foundation::COLORREF, balpha: ...
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: use the `?` operator to extract the `Result<HWND, windows::windows_core::Error>` value, propagating a `Result::Err` value to the caller
+     |
+  74 |             hwnd?,
+     |                 +
+
+error[E0425]: cannot find function, tuple struct or tuple variant `SetWindowRgn` in this scope
+    --> src\app.rs:80:17
+     |
+  80 |         let _ = SetWindowRgn(hwnd, region, true);
+     |                 ^^^^^^^^^^^^ not found in this scope
+     |
+note: similarly named function `SetWindowPos` defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\UI\WindowsAndMessaging\mod.rs:2279:1
+     |
+2279 | pub unsafe fn SetWindowPos(hwnd: super::super::Foundation::HWND, hwndinsertafter: Option<super::super::Foundation::HWND>, x: i32, y: i32, cx: i32, cy: i32, uflags: SET_WINDOW_POS_FLAGS) -> windows_core::Result<()> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a function with a similar name exists
+     |
+  80 -         let _ = SetWindowRgn(hwnd, region, true);
+  80 +         let _ = SetWindowPos(hwnd, region, true);
+     |
+
+error[E0308]: mismatched types
+    --> src\app.rs:81:20
+     |
+  81 |         ShowWindow(hwnd, SW_SHOW);
+     |         ---------- ^^^^ expected `HWND`, found `Result<HWND, Error>`
+     |         |
+     |         arguments to this function are incorrect
+     |
+     = note: expected struct `HWND`
+                  found enum `Result<HWND, windows::windows_core::Error>`
+note: function defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\UI\WindowsAndMessaging\mod.rs:2342:15
+     |
+2342 | pub unsafe fn ShowWindow(hwnd: super::super::Foundation::HWND, ncmdshow: SHOW_WINDOW_CMD) -> windows_core::BOOL {
+     |               ^^^^^^^^^^
+help: use the `?` operator to extract the `Result<HWND, windows::windows_core::Error>` value, propagating a `Result::Err` value to the caller
+     |
+  81 |         ShowWindow(hwnd?, SW_SHOW);
+     |                        +
+
+error[E0308]: mismatched types
+    --> src\app.rs:107:17
+     |
+ 105 |             let _ = SetWindowPos(
+     |                     ------------ arguments to this function are incorrect
+ 106 |                 hwnd,
+ 107 |                 HWND_TOPMOST,
+     |                 ^^^^^^^^^^^^ expected `Option<HWND>`, found `HWND`
+     |
+     = note: expected enum `Option<HWND>`
+              found struct `HWND`
+note: function defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\UI\WindowsAndMessaging\mod.rs:2279:15
+     |
+2279 | pub unsafe fn SetWindowPos(hwnd: super::super::Foundation::HWND, hwndinsertafter: Option<super::super::Foundation::HWND>, x: i32, ...
+     |               ^^^^^^^^^^^^
+help: try wrapping the expression in `Some`
+     |
+ 107 |                 Some(HWND_TOPMOST),
+     |                 +++++            +
+
+error[E0425]: cannot find function, tuple struct or tuple variant `SetWindowRgn` in this scope
+    --> src\app.rs:122:21
+     |
+ 122 |             let _ = SetWindowRgn(hwnd, region, true);
+     |                     ^^^^^^^^^^^^ not found in this scope
+     |
+note: similarly named function `SetWindowPos` defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\UI\WindowsAndMessaging\mod.rs:2279:1
+     |
+2279 | pub unsafe fn SetWindowPos(hwnd: super::super::Foundation::HWND, hwndinsertafter: Option<super::super::Foundation::HWND>, x: i32, y: i32, cx: i32, cy: i32, uflags: SET_WINDOW_POS_FLAGS) -> windows_core::Result<()> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a function with a similar name exists
+     |
+ 122 -             let _ = SetWindowRgn(hwnd, region, true);
+ 122 +             let _ = SetWindowPos(hwnd, region, true);
+     |
+
+error[E0308]: mismatched types
+    --> src\app.rs:124:34
+     |
+ 124 |                 let _ = SetTimer(hwnd, TIMER, 1000, None);
+     |                         -------- ^^^^ expected `Option<HWND>`, found `HWND`
+     |                         |
+     |                         arguments to this function are incorrect
+     |
+     = note: expected enum `Option<HWND>`
+              found struct `HWND`
+note: function defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\UI\WindowsAndMessaging\mod.rs:2238:15
+     |
+2238 | pub unsafe fn SetTimer(hwnd: Option<super::super::Foundation::HWND>, nidevent: usize, uelapse: u32, lptimerfunc: TIMERPROC) -> usi...
+     |               ^^^^^^^^
+help: try wrapping the expression in `Some`
+     |
+ 124 |                 let _ = SetTimer(Some(hwnd), TIMER, 1000, None);
+     |                                  +++++    +
+
+error[E0308]: mismatched types
+    --> src\app.rs:127:35
+     |
+ 127 |                 let _ = KillTimer(hwnd, TIMER);
+     |                         --------- ^^^^ expected `Option<HWND>`, found `HWND`
+     |                         |
+     |                         arguments to this function are incorrect
+     |
+     = note: expected enum `Option<HWND>`
+              found struct `HWND`
+note: function defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\UI\WindowsAndMessaging\mod.rs:1365:15
+     |
+1365 | pub unsafe fn KillTimer(hwnd: Option<super::super::Foundation::HWND>, uidevent: usize) -> windows_core::Result<()> {
+     |               ^^^^^^^^^
+help: try wrapping the expression in `Some`
+     |
+ 127 |                 let _ = KillTimer(Some(hwnd), TIMER);
+     |                                   +++++    +
+
+error[E0308]: mismatched types
+    --> src\app.rs:130:36
+     |
+ 130 |             let _ = InvalidateRect(hwnd, None, true);
+     |                     -------------- ^^^^ expected `Option<HWND>`, found `HWND`
+     |                     |
+     |                     arguments to this function are incorrect
+     |
+     = note: expected enum `Option<HWND>`
+              found struct `HWND`
+note: function defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\Graphics\Gdi\mod.rs:1393:15
+     |
+1393 | pub unsafe fn InvalidateRect(hwnd: Option<super::super::Foundation::HWND>, lprect: Option<*const super::super::Foundation::RECT>, ...
+     |               ^^^^^^^^^^^^^^
+help: try wrapping the expression in `Some`
+     |
+ 130 |             let _ = InvalidateRect(Some(hwnd), None, true);
+     |                                    +++++    +
+
+error[E0308]: mismatched types
+    --> src\app.rs:138:40
+     |
+ 138 |                 let _ = InvalidateRect(hwnd, None, false);
+     |                         -------------- ^^^^ expected `Option<HWND>`, found `HWND`
+     |                         |
+     |                         arguments to this function are incorrect
+     |
+     = note: expected enum `Option<HWND>`
+              found struct `HWND`
+note: function defined here
+    --> C:\Users\nanda\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.61.3\src\Windows\Win32\Graphics\Gdi\mod.rs:1393:15
+     |
+1393 | pub unsafe fn InvalidateRect(hwnd: Option<super::super::Foundation::HWND>, lprect: Option<*const super::super::Foundation::RECT>, ...
+     |               ^^^^^^^^^^^^^^
+help: try wrapping the expression in `Some`
+     |
+ 138 |                 let _ = InvalidateRect(Some(hwnd), None, false);
+     |                                        +++++    +
+
+Some errors have detailed explanations: E0308, E0425, E0432, E0609.
+For more information about an error, try `rustc --explain E0308`.
+warning: `godspeed-notch` (bin "godspeed-notch") generated 4 warnings
+error: could not compile `godspeed-notch` (bin "godspeed-notch") due to 15 previous errors; 4 warnings emitted
