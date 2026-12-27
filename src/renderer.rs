@@ -191,6 +191,13 @@ fn create_text_bank(factory: &IDWriteFactory) -> windows::core::Result<TextBank>
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         )?,
+        body_center: make(
+            ui,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            13.0,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        )?,
         caption: make(
             ui,
             DWRITE_FONT_WEIGHT_NORMAL,
@@ -817,17 +824,17 @@ impl GlassRenderer {
             return;
         }
 
-        // Priority 3: Idle (time left, water ring right)
+        // Priority 3: Idle (time centered, water ring right)
         let lt = GetLocalTime();
         let time_str = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
         draw_text(
             &self.d2d_ctx,
-            &self.text.body,
+            &self.text.body_center,
             &time_str,
             D2D_RECT_F {
-                left: left + 2.0,
+                left,
                 top: 0.0,
-                right: left + 65.0,
+                right,
                 bottom: m.height,
             },
             text_primary(alpha),

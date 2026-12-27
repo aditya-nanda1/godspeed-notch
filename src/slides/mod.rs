@@ -110,6 +110,7 @@ pub struct TextBank {
     pub title: IDWriteTextFormat,
     pub title_center: IDWriteTextFormat,
     pub body: IDWriteTextFormat,
+    pub body_center: IDWriteTextFormat,
     pub caption: IDWriteTextFormat,
     pub caption_center: IDWriteTextFormat,
     pub caption_right: IDWriteTextFormat,
