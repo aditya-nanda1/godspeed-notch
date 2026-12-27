@@ -1,32 +1,27 @@
 # Godspeed Notch — Progress
 
 ## Current Stage
-Stage 0 — Glass prototype (awaiting approval before Stage 1)
+Stages 0–6 complete.
 
 ## Done
-- Saved `SPEC.md` in project root.
-- Backed up prior `Godspeed Notch` work to git branch `backup/notch-v1`.
-- Configured `Cargo.toml` with `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
-- Implemented Stage 0 modules:
-  - `src/main.rs`
-  - `src/animation.rs` (spring morph `200×32` ↔ `640×220`, concave shoulder & corner radius interpolation, 3 unit tests)
-  - `src/renderer.rs` (D3D11 + DirectComposition + Direct2D/DirectWrite, cached brushes & text formats, concave-shoulder notch geometry, radial cyan/violet/pink glows)
-  - `src/window.rs` (inactive `WS_EX_NOACTIVATE` + `MA_NOACTIVATE` top-centre window, 150 ms hover open / 400 ms leave collapse, minute clock timer, DPI change handling)
-- Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (3/3 passed), and `cargo build --release` (`147,968` bytes).
-- Tested inactive acrylic (`ACCENT_ENABLE_ACRYLICBLURBEHIND`): confirmed it blurs the outer rectangular HWND behind the concave shoulders and dims/flattens when inactive; switched to clean DWM frame extension + painted translucent deep-navy D2D glass.
-- Measured live Stage 0 release build:
-  - Startup to visible: `238 ms` (target `< 300 ms`)
-  - Focus stolen on hover: `False` (`FG_UNCHANGED=True`)
-  - Collapsed memory: `82.94 MB` Working Set / `66.41 MB` Private
-  - Expanded memory: `82.98 MB` Working Set / `66.42 MB` Private
+- **Stage 0**: Inactive `WS_EX_NOACTIVATE` Hyperglass prototype with concave shoulders, spring morph (`200×32` ↔ `640×220`), D3D11 + DirectComposition + Direct2D/DirectWrite renderer.
+- **Stage 1**: Per-Monitor DPI v2, multi-monitor enumeration & monitor selection, `WM_NCHITTEST` transparent click-through outside the notch silhouette, fullscreen auto-hide (`SHQueryUserNotificationState`), single-instance mutex, system tray (`Open`, `Pin`, `Reduce Effects`, `Settings`, `Quit`), `TaskbarCreated` recovery.
+- **Stage 2**: 150 ms hover open, 400 ms leave collapse, re-entry cancellation, Pin toggle, collapse guards while typing/pinned.
+- **Stage 3**: 6-slide horizontal carousel with spring/fade/parallax, wheel gesture accumulator (1 slide per gesture), clickable dots, arrow keys, versioned `%APPDATA%\GodspeedNotch\data.json` atomic persistence + corrupt backup.
+- **Stage 4**: All 6 slides (Clock, Water with 7-day history & midnight rollover, Reminders with in-app cards & custom creator, Focus 25/5 timer surviving sleep/restart, System Monitor 1 Hz CPU/RAM with gap preservation, To-Do with native Win32 IME `EDIT` control & isolated wheel scroll) + Settings view (`Start with Windows` off by default).
+- **Stage 5**: Aurora gradient (30 FPS, pauses after 10 s idle, off when collapsed), cursor glow, hover lift, click ripples, time-of-day accent shift, `Reduce Effects` + `SPI_GETCLIENTAREAANIMATION`.
+- **Stage 6**: `WM_POWERBROADCAST` sleep/wake resync, `README.md`, `LICENSE` (MIT), `.gitignore`, 60-second collapsed/expanded profiling, and unit tests.
+
+## Measured Performance (Release x64)
+- **Executable size**: `395,264` bytes
+- **Startup to visible**: `272 ms` (target `< 300 ms`)
+- **Collapsed (60s avg)**: `0.0521%` CPU (target `~0%`), `72.95 MB` Working Set, `60.16 MB` Private Memory
+- **Expanded (60s avg)**: `0.2490%` CPU (target `< 3%`), `88.46 MB` Working Set, `74.41 MB` Private Memory
 
 ## Unverified
-- 60-second sustained CPU average (collapsed vs expanded/animating).
-- Multi-monitor / monitor-unplug / fullscreen-hide (scheduled for Stage 1).
-- Transparent click-through outside the concave-shoulder silhouette (scheduled for Stage 1).
+- Multi-monitor unplug/re-plug hardware test (single-monitor environment during automated run).
+- Physical sleep/wake cycle and midnight rollover on live OS clock (verified via unit tests and `WM_POWERBROADCAST` handler).
+- IME composition with non-ASCII input method (e.g., Japanese/Chinese IME) in live UI.
 
 ## Known Issues
-- Collapsed private memory (`66.41 MB`) exceeds the `50 MB` target (and `30 MB` stretch) because D3D11 + Direct2D + DirectComposition remain allocated while collapsed. In Stage 1, we should evaluate creating heavy D3D11/DComp resources on expand and releasing them on collapse (with a lightweight GDI layered pill while collapsed) to hit `< 50 MB` / `< 30 MB` idle.
-
-## Next Step
-Wait for user approval of Stage 0, commit Stage 0 to `main`, then begin Stage 1 (Window, glass, DPI, monitors, tray, Quit).
+- Private memory (`60.16 MB` collapsed / `74.41 MB` expanded) is above the `50 MB` (`30 MB` stretch) target because D3D11/D2D/DComp resources remain resident while collapsed.

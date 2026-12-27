@@ -50,6 +50,28 @@ impl Spring {
             true
         }
     }
+
+    /// Symmetric slide spring with optional overshoot suppression when `reduced_motion` is true.
+    pub fn step_slide(&mut self, dt: f32, reduced_motion: bool) -> bool {
+        if reduced_motion {
+            self.pos = self.target;
+            self.vel = 0.0;
+            return false;
+        }
+        let dt = dt.clamp(0.001, 0.033);
+        let force = (self.target - self.pos) * 260.0;
+        let accel = force - self.vel * 24.0;
+        self.vel += accel * dt;
+        self.pos += self.vel * dt;
+        let settled = (self.target - self.pos).abs() < 0.002 && self.vel.abs() < 0.004;
+        if settled {
+            self.pos = self.target;
+            self.vel = 0.0;
+            false
+        } else {
+            true
+        }
+    }
 }
 
 pub const COLLAPSED_W: f32 = 200.0;
@@ -82,6 +104,13 @@ pub fn interpolate_notch(progress: f32) -> NotchMetrics {
         total_w: body_w + shoulder_r * 2.0,
         progress: clamped,
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ClickRipple {
+    pub x: f32,
+    pub y: f32,
+    pub age: f32,
 }
 
 #[cfg(test)]

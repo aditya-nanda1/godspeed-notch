@@ -1,66 +1,58 @@
 # Godspeed Notch
 
-**THE FUTURE, DECODED.** A small native Windows system notch, written in Rust.
-
-> This repository is an early engineering build, not a completed public release. The live capabilities currently implemented are a floating expandable window, CPU sampling, physical memory totals, and top five processes by working set. Features listed in the original product brief that are not implemented are identified below.
+A native Windows 10/11 x64 Dynamic Island-style notch fixed at the top centre of the screen that expands downward on hover into a wide Hyperglass panel with six interactive slides.
 
 ## Features
 
-- Native Win32 popup window, top-centred and flush with the primary display's top edge, with a top-flat capsule silhouette and collapsed/expanded layouts.
-- Dark translucent window surface and rounded edges. Transparency is controlled by the Windows layered-window API. This build does not implement live backdrop blur, Windows.UI.Composition, Direct2D, DirectWrite, or animated transitions.
-- CPU utilization calculated from successive `GetSystemTimes` samples; a 60-sample history is retained while expanded.
-- Used and total physical RAM from `GlobalMemoryStatusEx`.
-- Five processes with the largest working sets, enumerated with Toolhelp and `GetProcessMemoryInfo`; inaccessible processes are skipped. Process CPU is derived from successive `GetProcessTimes` samples and normalized by elapsed time and logical processor count.
-- A named local mutex prevents a second application instance.
-- A single 45-minute deadline timer can set the collapsed water-due indicator without polling system statistics while collapsed. Done, snooze, interval settings, and persistence are not yet implemented.
-- No telemetry or network code.
+- **Top-Centre Hyperglass Notch**: Flush to the top screen edge with smooth concave shoulders, deep navy translucent glass, cyan/violet/pink accents, thin light border, and inner highlight.
+- **Hover Morph & Pin**: Opens after 150 ms of hover with a spring morph (`200 × 32` → `640 × 220` logical px) without stealing focus; collapses 400 ms after mouse leave (cancelled on re-entry, blocked while typing or pinned).
+- **Six Interactive Slides**:
+  1. **Clock**: Large time digits, date, time-of-day greeting, glowing seconds ring, and daily summary card.
+  2. **Water**: Configurable daily goal, consumed/remaining/percentage, `+250 ml`, `+500 ml`, `Undo` (never negative), animated liquid wave + droplet ripple, 7-day history bar graph, and local-midnight rollover.
+  3. **Reminders**: In-app glass cards for water, break, and custom reminders with dismiss and custom reminder creation form.
+  4. **Focus Timer**: 25/5 Pomodoro ring, Start / Pause / Resume / Reset / Skip, backed by stored epoch end time so it stays accurate across sleep and restarts.
+  5. **System Monitor**: Live CPU (`GetSystemTimes`) and RAM (`GlobalMemoryStatusEx`) graphs sampled at 1 Hz only while visible; gaps are preserved as gaps.
+  6. **To-Do**: Native IME-capable text input, add, complete/undo, delete, and mouse-wheel scrolling inside the list without switching slides.
+- **System Integration**: Per-Monitor DPI aware, monitor selector in Settings, fullscreen app/game auto-hide, single-instance mutex, system tray menu (`Open`, `Pin`, `Reduce Effects`, `Settings`, `Quit`), `Start with Windows` (off by default), and `Reduce Effects` (respects Windows animation setting).
 
-## Requirements and build
+## Controls
 
-- Windows 11 x64 and the MSVC Rust toolchain.
-- Rust stable with target `x86_64-pc-windows-msvc`.
+- **Hover top-centre notch**: Expand after 150 ms; move away to collapse after 400 ms.
+- **Mouse wheel**: Moves 1 slide per gesture (when over the To-Do list, scrolls the list instead).
+- **Slide dots / Left & Right Arrow keys**: Switch slides (arrow keys when focused).
+- **Pin button / Tray → Pin**: Keep panel open.
+- **Tray right-click**: `Open`, `Pin`, `Reduce Effects`, `Settings`, `Quit`.
+- **Esc**: Blur active text field or collapse panel.
+
+## Data Location
+
+All user data and settings are stored offline in:
+
+`%APPDATA%\GodspeedNotch\data.json`
+
+Saves use temp-file + flush + atomic replace. A missing file initializes defaults; a damaged file is backed up as `data.json.corrupt.<timestamp>.bak` rather than overwritten.
+
+## Build & Run
+
+Requires Windows 10/11 x64 and the Rust `x86_64-pc-windows-msvc` toolchain:
 
 ```powershell
-cargo fmt
-cargo clippy --all-targets --all-features -- -D warnings
-cargo build --release
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release --target x86_64-pc-windows-msvc
 ```
 
-The optimized executable is `target\release\godspeed-notch.exe`. The release profile uses size optimization, LTO, one codegen unit, panic abort, and stripping. The executable is unsigned.
+Release executable: `target\x86_64-pc-windows-msvc\release\godspeed-notch.exe`
 
-## Use
+## Install & Uninstall
 
-Launch the executable and click the notch to toggle the expanded system view. Close it through Task Manager. The present build has no tray menu, persisted settings, or reminder controls.
+- **Install**: Copy `godspeed-notch.exe` to any folder and run it. Optionally enable **Start with Windows** in Settings.
+- **Uninstall**: Disable **Start with Windows** (if enabled), quit from the tray icon, delete `godspeed-notch.exe`, and optionally remove `%APPDATA%\GodspeedNotch`.
 
-## Architecture
+## Limitations & Notes
 
-- `src/app.rs`: Win32 window lifecycle, drawing, and expanded-state timer.
-- `src/system.rs`: CPU, memory, and process APIs.
-- `src/main.rs`: Windows GUI entry point.
-- `.github/workflows/release.yml`: tagged Windows x64 build, validation, checksum, and GitHub Release attachment.
-
-## Limitations
-
-The following requested features are not implemented: Windows.UI.Composition or DirectComposition, live blur and animations, Direct2D/DirectWrite rendering, multi-monitor and DPI change handling, fullscreen awareness, tray integration, settings persistence, water reminder done/snooze actions, GPU counters and GPU memory, Wi-Fi/Bluetooth controls, brightness, media session metadata and controls, battery reporting, event-driven system updates, reduced-motion preferences, Explorer recovery, and automatic outside-click collapse. The clock uses Windows local time. The expanded window uses a one-second UI timer and obtains process snapshots synchronously, so process enumeration can cause brief delays. No hardware validation has been performed.
-
-The translucent surface is not a live blurred glass backdrop. Some requested connectivity and display APIs require capabilities and permission flows that are not present in this build; no values are fabricated for them.
-
-## Performance
-
-No idle/expanded RAM or CPU measurements are published because the application has not been manually run and sampled in this environment. Build size can be read from the release executable after compilation.
-
-## Privacy and security
-
-The app contains no network or telemetry implementation and requests no administrator privileges. Statistics are read locally from Windows APIs. Process names and working-set values are displayed locally only.
-
-## Uninstallation
-
-Exit the app and delete the executable. This build does not install services or persist settings.
-
-## Screenshots
-
-Screenshots will be added after visual validation on Windows. No mock screenshot is presented as a real application capture.
-
-## Unsigned executable
-
-GitHub workflow artifacts are unsigned. Windows SmartScreen may show a warning until the executable is signed with a trusted certificate.
+- **Private memory**: Measured at `60.16 MB` collapsed / `74.41 MB` expanded due to Direct3D 11 + Direct2D + DirectWrite + DirectComposition GPU/swapchain allocations, which exceeds the `50 MB` (`30 MB` stretch) target.
+- **Backdrop blur**: `ACCENT_ENABLE_ACRYLICBLURBEHIND` blurs the outer rectangular HWND corners behind the concave shoulders and dims on inactive windows; Godspeed Notch uses `DwmExtendFrameIntoClientArea` + DirectComposition premultiplied alpha with painted translucent navy glass.
+- **Windows system notifications**: Reminders are in-app only; native Windows toast notifications would require an AppUserModelID (AUMID), Start Menu shortcut/package registration, and `ToastNotificationManager` integration.
+- **Unsigned executable**: Windows SmartScreen may warn on first launch unless signed.
