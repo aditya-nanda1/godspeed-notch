@@ -395,13 +395,36 @@ impl GlassRenderer {
                 a: 0.0,
             }));
 
+            let surf_w = self.width_px as f32 / (self.dpi / 96.0);
+            let x_offset = ((surf_w - f.metrics.total_w) * 0.5).max(0.0);
+            #[repr(C)]
+            struct RawMatrix3x2([f32; 6]);
+            let translate = RawMatrix3x2([1.0, 0.0, 0.0, 1.0, x_offset, 0.0]);
+            let identity = RawMatrix3x2([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            self.d2d_ctx
+                .SetTransform(&translate as *const _ as *const _);
             self.draw_scene(f, &mut hits);
+            self.d2d_ctx.SetTransform(&identity as *const _ as *const _);
+
+            for r in &mut hits.regions {
+                r.rect.left += x_offset;
+                r.rect.right += x_offset;
+                if let Action::MediaSeek(l, r_edge, d) = r.action {
+                    r.action = Action::MediaSeek(l + x_offset, r_edge + x_offset, d);
+                } else if let Action::VolumeSlider(l, r_edge) = r.action {
+                    r.action = Action::VolumeSlider(l + x_offset, r_edge + x_offset);
+                }
+            }
+            if let Some(tr) = &mut hits.todo_list_rect {
+                tr.left += x_offset;
+                tr.right += x_offset;
+            }
 
             let end_res = self.d2d_ctx.EndDraw(None, None);
             self.d2d_ctx.SetTarget(None);
             end_res?;
 
-            let present_res = self.swap_chain.Present(1, DXGI_PRESENT(0));
+            let present_res = self.swap_chain.Present(0, DXGI_PRESENT(0));
             if present_res == DXGI_ERROR_DEVICE_REMOVED || present_res == DXGI_ERROR_DEVICE_RESET {
                 return Err(windows::core::Error::from(present_res));
             }

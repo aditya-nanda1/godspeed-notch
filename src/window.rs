@@ -50,7 +50,7 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClassNameW,
     GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMetrics, GetWindowLongW,
     GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow,
@@ -75,7 +75,16 @@ const TIMER_FULLSCREEN: usize = 7;
 const TIMER_ALERT_HIDE: usize = 8;
 const TIMER_MEDIA_BARS: usize = 9;
 const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 30;
+const WM_APP_ACTIVATE_INSTANCE: u32 = WM_APP + 31;
 const HOTKEY_TOGGLE_ID: i32 = 1;
+
+const SURFACE_W: f32 = 720.0;
+const SURFACE_H: f32 = 244.0;
+
+#[inline]
+fn notch_x_offset(m: NotchMetrics) -> f32 {
+    ((SURFACE_W - m.total_w) * 0.5).max(0.0)
+}
 
 const HOVER_OPEN_DELAY_MS: u32 = 150;
 const HOVER_CLOSE_DELAY_MS: u32 = 400;
@@ -243,9 +252,22 @@ pub fn run() -> windows::core::Result<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
         SetLastError(ERROR_SUCCESS);
-        let _mutex = CreateMutexW(None, true, w!("Local\\GodspeedNotch.App.v2"))?;
+        let _mutex = CreateMutexW(None, true, w!("Local\\GodspeedNotch.App.v3"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            return Ok(());
+            let mut existing = FindWindowW(w!("GodspeedNotchWindow"), None).ok();
+            if existing.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                existing = FindWindowW(w!("GodspeedNotchWindow"), None).ok();
+            }
+            if let Some(hwnd_existing) = existing {
+                let _ = PostMessageW(
+                    Some(hwnd_existing),
+                    WM_APP_ACTIVATE_INSTANCE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+                return Ok(());
+            }
         }
 
         let data = load_app_data();
@@ -269,8 +291,8 @@ pub fn run() -> windows::core::Result<()> {
             WS_POPUP,
             0,
             0,
-            initial_m.total_w.round() as i32,
-            initial_m.height.round() as i32,
+            SURFACE_W.round() as i32,
+            SURFACE_H.round() as i32,
             None,
             None,
             Some(instance),
@@ -281,8 +303,8 @@ pub fn run() -> windows::core::Result<()> {
         enable_dwm_transparency(hwnd);
 
         let scale = dpi / 96.0;
-        let w_px = (initial_m.total_w * scale).round() as u32;
-        let h_px = (initial_m.height * scale).round() as u32;
+        let w_px = (SURFACE_W * scale).round() as u32;
+        let h_px = (SURFACE_H * scale).round() as u32;
         let renderer = GlassRenderer::new(hwnd, w_px, h_px, dpi).ok();
         let media_ctrl = MediaAudioController::start(hwnd);
         let tray_icon = create_tray_icon();
@@ -441,6 +463,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             try_with_state(check_fullscreen);
             LRESULT(0)
         }
+        WM_APP_ACTIVATE_INSTANCE => {
+            try_with_state(|s| {
+                if !s.fullscreen_hidden {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    s.pinned = true;
+                    open_with_default_slide(s);
+                }
+            });
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
             let x_scr = (lparam.0 & 0xffff) as i16 as i32;
             let y_scr = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
@@ -452,8 +484,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let lx = (x_scr - rc.left) as f32 / scale;
                     let ly = (y_scr - rc.top) as f32 / scale;
                     let m = interpolate_notch(s.spring.pos);
-                    inside = lx >= m.shoulder_r
-                        && lx <= (m.total_w - m.shoulder_r)
+                    let x_off = notch_x_offset(m);
+                    inside = lx >= x_off + m.shoulder_r
+                        && lx <= x_off + (m.total_w - m.shoulder_r)
                         && ly >= 0.0
                         && ly <= m.height;
                 }
@@ -572,6 +605,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         s.tracking_leave = true;
                     }
                 }
+                let was_hovered = s.hovered;
                 if let Some((l, r)) = s.dragging_volume {
                     let vol = ((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
                     s.media.volume_scalar = vol;
@@ -584,8 +618,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = KillTimer(Some(hwnd), TIMER_ALERT_HIDE);
                     let _ = SetTimer(Some(hwnd), TIMER_HOVER_OPEN, HOVER_OPEN_DELAY_MS, None);
                 }
-                let m = interpolate_notch(s.spring.pos);
-                render_frame(s, m);
+                if s.expanded || s.dragging_volume.is_some() || !was_hovered {
+                    let m = interpolate_notch(s.spring.pos);
+                    render_frame(s, m);
+                }
             });
             LRESULT(0)
         }
@@ -620,8 +656,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             ctrl.send(MediaCmd::SetVolume(vol));
                         }
                     } else if !s.reduce_effects() {
+                        let x_off = notch_x_offset(interpolate_notch(s.spring.pos));
                         s.ripples.push(ClickRipple {
-                            x: lx,
+                            x: lx - x_off,
                             y: ly,
                             age: 0.0,
                         });
@@ -1275,7 +1312,6 @@ fn step_animations(s: &mut AppState) {
 
     let wave_active = s.expanded && s.data.active_slide == 2 && !rm && s.data.water.consumed_ml > 0;
     let m = interpolate_notch(s.spring.pos);
-    sync_window_geometry(s, m);
     render_frame(s, m);
 
     if !m_moving
@@ -1645,10 +1681,10 @@ fn check_fullscreen(s: &mut AppState) {
     }
 }
 
-fn sync_window_geometry(s: &mut AppState, m: NotchMetrics) {
+fn sync_window_geometry(s: &mut AppState, _m: NotchMetrics) {
     let scale = s.dpi / 96.0;
-    let w_px = (m.total_w * scale).round() as i32;
-    let h_px = (m.height * scale).round() as i32;
+    let w_px = (SURFACE_W * scale).round() as i32;
+    let h_px = (SURFACE_H * scale).round() as i32;
     let mon = s.selected_monitor_rect();
     let mon_w = mon.right - mon.left;
     let x = mon.left + (mon_w - w_px) / 2;
@@ -1693,7 +1729,7 @@ fn render_frame(s: &mut AppState, m: NotchMetrics) {
         pinned: s.pinned,
         show_settings: s.show_settings,
         reduce_effects: s.reduce_effects(),
-        hover: s.hover_pt,
+        hover: s.hover_pt.map(|(hx, hy)| (hx - notch_x_offset(m), hy)),
         data: &s.data,
         now_ms: now_epoch_ms(),
         anim_time: s.anim_time,
