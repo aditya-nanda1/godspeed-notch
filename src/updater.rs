@@ -14,7 +14,7 @@ use windows::Win32::Networking::WinHttp::{
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub const WM_APP_UPDATE_STATUS: u32 = WM_APP + 21;
-const DEFAULT_REPO: &str = "godspeed-notch/godspeed-notch";
+const DEFAULT_REPO: &str = "aditya-nanda1/godspeed-notch";
 
 #[derive(Clone, Debug, Default)]
 pub struct UpdateStatus {
