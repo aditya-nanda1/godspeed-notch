@@ -12,8 +12,8 @@ use crate::system::{
     sample_uptime_secs, CpuTimes, SystemSnapshot,
 };
 use crate::tray::{
-    add_tray_icon, create_tray_icon, remove_tray_icon, show_tray_menu, IDM_OPEN, IDM_PIN, IDM_QUIT,
-    IDM_REDUCE_EFFECTS, IDM_SETTINGS, IDM_STARTUP, WM_APP_TRAY,
+    add_tray_icon, create_tray_icon, remove_tray_icon, show_tray_menu, update_tray_tooltip,
+    IDM_OPEN, IDM_PIN, IDM_QUIT, IDM_REDUCE_EFFECTS, IDM_SETTINGS, IDM_STARTUP, WM_APP_TRAY,
 };
 use crate::updater::{
     check_for_updates_async, download_and_apply_async, UpdateStatus, WM_APP_UPDATE_STATUS,
@@ -42,8 +42,9 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
-    VK_LEFT, VK_RETURN, VK_RIGHT,
+    RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, UnregisterHotKey,
+    HOT_KEY_MODIFIERS, MOD_SHIFT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_LEFT,
+    VK_RETURN, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -58,11 +59,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HICON, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE,
     SM_CXSCREEN, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINEVENT_OUTOFCONTEXT,
-    WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_THICKFRAME,
+    WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_THICKFRAME,
 };
 
 const TIMER_HOVER_OPEN: usize = 1;
@@ -74,6 +75,7 @@ const TIMER_FULLSCREEN: usize = 7;
 const TIMER_ALERT_HIDE: usize = 8;
 const TIMER_MEDIA_BARS: usize = 9;
 const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 30;
+const HOTKEY_TOGGLE_ID: i32 = 1;
 
 const HOVER_OPEN_DELAY_MS: u32 = 150;
 const HOVER_CLOSE_DELAY_MS: u32 = 400;
@@ -364,12 +366,19 @@ pub fn run() -> windows::core::Result<()> {
         arm_clock_timer(hwnd);
         let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 2000, None);
         let event_hooks = install_win_event_hooks(hwnd);
+        let _ = RegisterHotKey(
+            Some(hwnd),
+            HOTKEY_TOGGLE_ID,
+            HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_SHIFT.0),
+            b'G' as u32,
+        );
 
         let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_TOGGLE_ID);
         for hook in event_hooks {
             let _ = UnhookWinEvent(hook);
         }
@@ -399,8 +408,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     r.update_thumbnail(s.media.thumbnail_hash, s.media.thumbnail_bytes.as_deref());
                 }
                 update_bars_timer(s);
+                refresh_tray_tooltip(s);
                 let m = interpolate_notch(s.spring.pos);
                 render_frame(s, m);
+            });
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 == HOTKEY_TOGGLE_ID as usize => {
+            try_with_state(|s| {
+                if s.fullscreen_hidden {
+                    return;
+                }
+                if s.expanded {
+                    s.pinned = false;
+                    begin_morph(s, 0.0);
+                } else {
+                    s.pinned = true;
+                    open_with_default_slide(s);
+                }
             });
             LRESULT(0)
         }
@@ -622,7 +647,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let lx = x_px / scale;
                 let ly = y_px / scale;
                 let action = s.hit_map.hit_test(lx, ly);
-                handle_action(s, action);
+                if let Action::MediaSeek(l, r, dur) = action {
+                    let frac = ((lx - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
+                    let target_secs = (dur as f32 * frac).round() as u64;
+                    s.media.position_secs = target_secs;
+                    if let Some(c) = &s.media_ctrl {
+                        c.send(MediaCmd::SeekSecs(target_secs));
+                    }
+                    let m = interpolate_notch(s.spring.pos);
+                    render_frame(s, m);
+                } else {
+                    handle_action(s, action);
+                }
             });
             LRESULT(0)
         }
@@ -634,6 +670,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 raw_delta
             };
             try_with_state(|s| {
+                // Scrolling over the collapsed pill adjusts system volume in 5% steps
+                if !s.expanded && msg == WM_MOUSEWHEEL && s.media.audio_available {
+                    let step = if delta > 0 { 0.05 } else { -0.05 };
+                    let vol = (s.media.volume_scalar + step).clamp(0.0, 1.0);
+                    s.media.volume_scalar = vol;
+                    if let Some(c) = &s.media_ctrl {
+                        c.send(MediaCmd::SetVolume(vol));
+                    }
+                    let m = interpolate_notch(s.spring.pos);
+                    render_frame(s, m);
+                    return;
+                }
                 if !s.expanded
                     || s.show_settings
                     || s.active_alert.is_some()
@@ -807,7 +855,7 @@ fn handle_action(s: &mut AppState, action: Action) {
     let mut dirty = false;
     let now_ms = now_epoch_ms();
     match action {
-        Action::None | Action::VolumeSlider(_, _) => {}
+        Action::None | Action::VolumeSlider(_, _) | Action::MediaSeek(_, _, _) => {}
         Action::TogglePin => s.pinned = !s.pinned,
         Action::ToggleSettings => {
             s.active_alert = None;
@@ -985,6 +1033,7 @@ fn handle_action(s: &mut AppState, action: Action) {
     }
     if dirty {
         save_app_data(&s.data);
+        refresh_tray_tooltip(s);
     }
     let m = interpolate_notch(s.spring.pos);
     render_frame(s, m);
@@ -1435,6 +1484,7 @@ fn check_rollover_and_alerts(s: &mut AppState) {
 
     if dirty {
         save_app_data(&s.data);
+        refresh_tray_tooltip(s);
     }
 }
 
@@ -1657,6 +1707,20 @@ fn enumerate_monitors() -> Vec<MonitorTarget> {
         );
     }
     list
+}
+
+fn refresh_tray_tooltip(s: &AppState) {
+    let tip = if s.data.focus.running {
+        let rem = s.data.focus.effective_remaining_secs(now_epoch_ms());
+        format!("GODSPEED · Focus {:02}:{:02}", rem / 60, rem % 60)
+    } else if s.media.media_active && !s.media.title.is_empty() {
+        format!("GODSPEED · {}", s.media.title)
+    } else {
+        let goal = s.data.settings.water_goal_ml.max(1);
+        let pct = ((s.data.water.consumed_ml as f32 / goal as f32) * 100.0).round() as u32;
+        format!("GODSPEED · Water {pct}%")
+    };
+    update_tray_tooltip(s.hwnd, &tip);
 }
 
 fn arm_clock_timer(hwnd: HWND) {

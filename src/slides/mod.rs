@@ -39,6 +39,7 @@ pub enum Action {
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    MediaSeek(f32, f32, u64),
     VolumeSlider(f32, f32),
     ToggleMute,
     // Water

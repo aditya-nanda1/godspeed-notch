@@ -45,6 +45,7 @@ pub enum MediaCmd {
     Previous,
     PlayPause,
     Next,
+    SeekSecs(u64),
     SetVolume(f32),
     ToggleMute,
 }
@@ -244,6 +245,14 @@ fn run_worker(
                 MediaCmd::Next => {
                     if let Some(s) = &bound_session {
                         let _ = s.TrySkipNextAsync().and_then(|op| op.get());
+                    }
+                }
+                MediaCmd::SeekSecs(secs) => {
+                    if let Some(s) = &bound_session {
+                        let pos_100ns = (secs as i64).saturating_mul(10_000_000);
+                        let _ = s
+                            .TryChangePlaybackPositionAsync(pos_100ns)
+                            .and_then(|op| op.get());
                     }
                 }
                 MediaCmd::SetVolume(v) => {

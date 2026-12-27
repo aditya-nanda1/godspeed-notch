@@ -188,7 +188,7 @@ pub fn draw(
             hits,
         );
 
-        // Progress bar + timestamps
+        // Progress bar + timestamps (clickable to seek)
         let bar_y = media_card.bottom - 22.0;
         let bar_rect = D2D_RECT_F {
             left: media_card.left + 14.0,
@@ -196,8 +196,18 @@ pub fn draw(
             right: media_card.right - 14.0,
             bottom: bar_y + 5.0,
         };
+        let seek_hit = D2D_RECT_F {
+            left: bar_rect.left,
+            top: bar_y - 8.0,
+            right: bar_rect.right,
+            bottom: bar_y + 12.0,
+        };
         fill_rounded(d.ctx, bar_rect, 2.5, rgba(1.0, 1.0, 1.0, 0.10 * d.alpha));
         if d.media.duration_secs > 0 {
+            hits.regions.push(HitRegion {
+                rect: seek_hit,
+                action: Action::MediaSeek(bar_rect.left, bar_rect.right, d.media.duration_secs),
+            });
             let frac =
                 (d.media.position_secs as f32 / d.media.duration_secs as f32).clamp(0.0, 1.0);
             let fw = (bar_rect.right - bar_rect.left) * frac;
