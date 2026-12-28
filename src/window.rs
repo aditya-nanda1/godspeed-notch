@@ -26,7 +26,7 @@ use std::time::Instant;
 use windows::core::{w, BOOL};
 use windows::Win32::Foundation::{
     GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM,
-    LRESULT, RECT, WPARAM,
+    LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
@@ -56,14 +56,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, EN_CHANGE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_STYLE,
-    HICON, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE,
-    SM_CXSCREEN, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINEVENT_OUTOFCONTEXT,
-    WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    HICON, HTCLIENT, HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE, SM_CXSCREEN,
+    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINEVENT_OUTOFCONTEXT, WM_ACTIVATE, WM_APP,
+    WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_THICKFRAME,
 };
 
 const TIMER_HOVER_OPEN: usize = 1;
@@ -80,6 +80,21 @@ const HOTKEY_TOGGLE_ID: i32 = 1;
 
 const SURFACE_W: f32 = 720.0;
 const SURFACE_H: f32 = 244.0;
+
+// Native window regions make the transparent area genuinely click-through to
+// other processes. SetWindowRgn takes ownership of a region after success.
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreatePolygonRgn(points: *const POINT, point_count: i32, fill_mode: i32) -> isize;
+    fn DeleteObject(object: isize) -> BOOL;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetWindowRgn(hwnd: HWND, region: isize, redraw: BOOL) -> i32;
+}
+
+const GDI_WINDING: i32 = 2;
 
 #[inline]
 fn notch_x_offset(m: NotchMetrics) -> f32 {
@@ -124,6 +139,7 @@ struct AppState {
     dragging_volume: Option<(f32, f32)>,
     tracking_leave: bool,
     dpi: f32,
+    notch_region_key: Option<(i32, i32, i32, i32, i32)>,
     os_reduce_motion: bool,
     fullscreen_hidden: bool,
     monitors: Vec<MonitorTarget>,
@@ -352,6 +368,7 @@ pub fn run() -> windows::core::Result<()> {
                 dragging_volume: None,
                 tracking_leave: false,
                 dpi,
+                notch_region_key: None,
                 os_reduce_motion: !windows_animations_enabled(),
                 fullscreen_hidden: false,
                 monitors,
@@ -473,30 +490,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             LRESULT(0)
         }
-        WM_NCHITTEST => {
-            let x_scr = (lparam.0 & 0xffff) as i16 as i32;
-            let y_scr = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
-            let mut inside = false;
-            try_with_state(|s| {
-                let mut rc = RECT::default();
-                if GetWindowRect(hwnd, &mut rc).is_ok() {
-                    let scale = s.dpi / 96.0;
-                    let lx = (x_scr - rc.left) as f32 / scale;
-                    let ly = (y_scr - rc.top) as f32 / scale;
-                    let m = interpolate_notch(s.spring.pos);
-                    let x_off = notch_x_offset(m);
-                    inside = lx >= x_off + m.shoulder_r
-                        && lx <= x_off + (m.total_w - m.shoulder_r)
-                        && ly >= 0.0
-                        && ly <= m.height;
-                }
-            });
-            if inside {
-                LRESULT(HTCLIENT as isize)
-            } else {
-                LRESULT(HTTRANSPARENT as isize)
-            }
-        }
+        // The native window region already excludes every transparent pixel.
+        // Any point delivered here is therefore part of the visible notch.
+        WM_NCHITTEST => LRESULT(HTCLIENT as isize),
         WM_MOUSEACTIVATE => {
             let mut allow_focus = false;
             try_with_state(|s| {
@@ -759,18 +755,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     || s.dragging_volume.is_some()
                 {
                     return;
-                }
-                if msg == WM_MOUSEWHEEL {
-                    if let Some((hx, hy)) = s.hover_pt {
-                        if s.data.active_slide == 4 && s.hit_map.is_over_todo_list(hx, hy) {
-                            let max_scroll = (s.data.todos.len() as f32 * 28.0 - 110.0).max(0.0);
-                            s.todo_scroll = (s.todo_scroll - (delta as f32 / 120.0) * 28.0)
-                                .clamp(0.0, max_scroll);
-                            let m = interpolate_notch(s.spring.pos);
-                            render_frame(s, m);
-                            return;
-                        }
-                    }
                 }
                 let step = s.wheel.on_wheel(delta);
                 if step != 0 {
@@ -1096,6 +1080,11 @@ fn handle_action(s: &mut AppState, action: Action) {
                 sync_window_geometry(s, m);
                 dirty = true;
             }
+        }
+        Action::SelectTheme(id) => {
+            s.data.settings.theme_id = id.min(4);
+            crate::theme::set_theme(s.data.settings.theme_id);
+            dirty = true;
         }
         Action::ToggleStartWithWindows => {
             let target = !s.data.settings.start_with_windows;
@@ -1551,17 +1540,8 @@ fn check_rollover_and_alerts(s: &mut AppState) {
     // Battery alerts: charging started & battery <= 20% (once per event)
     if let Ok(bat) = sample_battery() {
         if bat.present {
-            if let Some(was_charging) = s.last_charging {
-                if !was_charging && bat.charging {
-                    trigger_alert(
-                        s,
-                        ActiveAlert {
-                            title: "Charging started".into(),
-                            body: format!("Battery at {}%", bat.percent.unwrap_or(0)),
-                        },
-                    );
-                }
-            }
+            // Charger connect/disconnect is intentionally a compact-notch status animation,
+            // not a full alert. Only genuinely important low-battery events expand the notch.
             s.last_charging = Some(bat.charging);
 
             if let Some(pct) = bat.percent {
@@ -1706,10 +1686,113 @@ fn sync_window_geometry(s: &mut AppState, _m: NotchMetrics) {
     }
 }
 
+// Apply a polygonal Win32 region that follows the same silhouette as the
+// Direct2D notch path. The region is updated only when its pixel geometry changes.
+fn sync_notch_window_region(s: &mut AppState, m: NotchMetrics) {
+    let scale = s.dpi / 96.0;
+    let x_offset = notch_x_offset(m);
+    let sr = m.shoulder_r.min(m.height * 0.45);
+    let br = m.bottom_r.min(m.body_w * 0.5).min(m.height - sr);
+
+    let px = |v: f32| (v * scale).round() as i32;
+    let key = (px(x_offset), px(m.total_w), px(m.height), px(sr), px(br));
+    if s.notch_region_key == Some(key) {
+        return;
+    }
+
+    let points = build_notch_region_points(x_offset, m.total_w, m.height, sr, br, scale);
+    if points.len() < 3 {
+        return;
+    }
+
+    // SAFETY: points remain alive for the call. On success Windows owns the HRGN;
+    // on failure we release it ourselves.
+    unsafe {
+        let region = CreatePolygonRgn(points.as_ptr(), points.len() as i32, GDI_WINDING);
+        if region == 0 {
+            return;
+        }
+        if SetWindowRgn(s.hwnd, region, BOOL(1)) != 0 {
+            s.notch_region_key = Some(key);
+        } else {
+            let _ = DeleteObject(region);
+        }
+    }
+}
+
+fn build_notch_region_points(
+    x_offset: f32,
+    w: f32,
+    h: f32,
+    sr: f32,
+    br: f32,
+    scale: f32,
+) -> Vec<POINT> {
+    let mut points = Vec::with_capacity(64);
+    let mut push = |x: f32, y: f32| {
+        points.push(POINT {
+            x: ((x_offset + x) * scale).round() as i32,
+            y: (y * scale).round() as i32,
+        });
+    };
+
+    // Top edge and right shoulder cubic (same control points as the D2D path).
+    push(0.0, 0.0);
+    push(w, 0.0);
+    let p0 = (w, 0.0);
+    let p1 = (w - sr * 0.55, 0.0);
+    let p2 = (w - sr, sr * 0.45);
+    let p3 = (w - sr, sr);
+    for i in 1..=12 {
+        let t = i as f32 / 12.0;
+        let u = 1.0 - t;
+        let x =
+            u * u * u * p0.0 + 3.0 * u * u * t * p1.0 + 3.0 * u * t * t * p2.0 + t * t * t * p3.0;
+        let y =
+            u * u * u * p0.1 + 3.0 * u * u * t * p1.1 + 3.0 * u * t * t * p2.1 + t * t * t * p3.1;
+        push(x, y);
+    }
+
+    // Right lower quarter-circle.
+    let cx = w - sr - br;
+    let cy = h - br;
+    for i in 1..=12 {
+        let a = (i as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
+        push(cx + br * a.cos(), cy + br * a.sin());
+    }
+
+    // Bottom edge and left lower quarter-circle.
+    push(sr + br, h);
+    let cx = sr + br;
+    let cy = h - br;
+    for i in 1..=12 {
+        let a = std::f32::consts::FRAC_PI_2 + (i as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
+        push(cx + br * a.cos(), cy + br * a.sin());
+    }
+
+    // Left shoulder cubic back to the top-left corner.
+    push(sr, sr);
+    let p0 = (sr, sr);
+    let p1 = (sr, sr * 0.45);
+    let p2 = (sr * 0.55, 0.0);
+    let p3 = (0.0, 0.0);
+    for i in 1..=12 {
+        let t = i as f32 / 12.0;
+        let u = 1.0 - t;
+        let x =
+            u * u * u * p0.0 + 3.0 * u * u * t * p1.0 + 3.0 * u * t * t * p2.0 + t * t * t * p3.0;
+        let y =
+            u * u * u * p0.1 + 3.0 * u * u * t * p1.1 + 3.0 * u * t * t * p2.1 + t * t * t * p3.1;
+        push(x, y);
+    }
+    points
+}
+
 fn render_frame(s: &mut AppState, m: NotchMetrics) {
     if s.fullscreen_hidden {
         return;
     }
+    sync_notch_window_region(s, m);
     let Some(r) = s.renderer.as_ref() else {
         return;
     };

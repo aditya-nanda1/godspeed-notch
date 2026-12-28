@@ -30,6 +30,8 @@ pub struct SettingsData {
     pub startup_initialized: bool,
     #[serde(default)]
     pub water_show_history: bool,
+    #[serde(default)]
+    pub theme_id: u8,
 }
 
 impl Default for SettingsData {
@@ -43,6 +45,7 @@ impl Default for SettingsData {
             start_with_windows: true,
             startup_initialized: false,
             water_show_history: false,
+            theme_id: 3,
         }
     }
 }

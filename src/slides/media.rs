@@ -1,12 +1,123 @@
 use super::{
-    draw_glass_card, draw_pill_btn, draw_text, draw_text_ellipsis, fill_rounded, is_hovered, rgba,
-    stroke_rounded, text_muted, text_primary, text_secondary, with_alpha, Action, DrawCtx,
-    HitRegion, SlideHitMap,
+    draw_glass_card, draw_pill_btn, draw_text, draw_text_ellipsis, fill_circle, fill_rounded,
+    is_hovered, rgba, solid, stroke_rounded, text_muted, text_primary, text_secondary, with_alpha,
+    Action, DrawCtx, HitRegion, SlideHitMap,
 };
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_RECT_F,
+};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1RenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
 };
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Prev,
+    Play,
+    Pause,
+    Next,
+}
+
+/// Round transport button with a vector icon; the hit area matches the circle's bounds.
+fn transport_btn(
+    d: &DrawCtx<'_>,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    icon: Icon,
+    action: Action,
+    hits: &mut SlideHitMap,
+) {
+    let rect = D2D_RECT_F {
+        left: cx - r,
+        top: cy - r,
+        right: cx + r,
+        bottom: cy + r,
+    };
+    let hovered = is_hovered(d.hover, rect);
+    let primary = matches!(icon, Icon::Play | Icon::Pause);
+    let ink = if primary {
+        let grow = if hovered { 1.0 } else { 0.0 };
+        fill_circle(d.ctx, cx, cy, r + grow, with_alpha(d.accent, d.alpha));
+        rgba(0.04, 0.03, 0.02, d.alpha)
+    } else {
+        if hovered {
+            fill_circle(d.ctx, cx, cy, r, rgba(1.0, 1.0, 1.0, 0.10 * d.alpha));
+        }
+        text_primary(d.alpha)
+    };
+
+    match icon {
+        // Shifted right so the triangle looks centred.
+        Icon::Play => triangle(
+            d,
+            (cx - 5.0, cy - 9.0),
+            (cx + 10.0, cy),
+            (cx - 5.0, cy + 9.0),
+            ink,
+        ),
+        Icon::Pause => {
+            for left in [cx - 7.0, cx + 2.0] {
+                let bar = D2D_RECT_F {
+                    left,
+                    top: cy - 9.0,
+                    right: left + 5.0,
+                    bottom: cy + 9.0,
+                };
+                fill_rounded(d.ctx, bar, 1.5, ink);
+            }
+        }
+        Icon::Prev | Icon::Next => {
+            // `dir` mirrors the icon: +1 points right, -1 points left.
+            let dir = if matches!(icon, Icon::Next) {
+                1.0
+            } else {
+                -1.0
+            };
+            for start in [-8.0, 0.0] {
+                triangle(
+                    d,
+                    (cx + dir * start, cy - 6.0),
+                    (cx + dir * (start + 8.0), cy),
+                    (cx + dir * start, cy + 6.0),
+                    ink,
+                );
+            }
+            let x = cx + dir * 9.0;
+            let bar = D2D_RECT_F {
+                left: x - 1.25,
+                top: cy - 6.0,
+                right: x + 1.25,
+                bottom: cy + 6.0,
+            };
+            fill_rounded(d.ctx, bar, 1.0, ink);
+        }
+    }
+
+    hits.regions.push(HitRegion { rect, action });
+}
+
+fn triangle(d: &DrawCtx<'_>, a: (f32, f32), b: (f32, f32), c: (f32, f32), color: D2D1_COLOR_F) {
+    let Some(brush) = solid(d.ctx, color) else {
+        return;
+    };
+    // SAFETY: The factory and context are live; the sink is closed before the geometry is filled.
+    unsafe {
+        let Ok(path) = d.factory.CreatePathGeometry() else {
+            return;
+        };
+        let Ok(sink) = path.Open() else {
+            return;
+        };
+        sink.BeginFigure(crate::d2d_pt!(a.0, a.1), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(crate::d2d_pt!(b.0, b.1));
+        sink.AddLine(crate::d2d_pt!(c.0, c.1));
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        if sink.Close().is_ok() {
+            d.ctx.FillGeometry(&path, &brush, None);
+        }
+    }
+}
 
 pub fn draw(
     d: &DrawCtx<'_>,
@@ -147,46 +258,15 @@ pub fn draw(
         );
 
         // Transport controls
-        let btn_y = media_card.top + 62.0;
-        draw_pill_btn(
-            d,
-            D2D_RECT_F {
-                left: tx,
-                top: btn_y,
-                right: tx + 52.0,
-                bottom: btn_y + 30.0,
-            },
-            "⏮",
-            false,
-            Action::MediaPrev,
-            hits,
-        );
-        draw_pill_btn(
-            d,
-            D2D_RECT_F {
-                left: tx + 60.0,
-                top: btn_y,
-                right: tx + 132.0,
-                bottom: btn_y + 30.0,
-            },
-            if d.media.playing { "Pause" } else { "Play" },
-            true,
-            Action::MediaPlayPause,
-            hits,
-        );
-        draw_pill_btn(
-            d,
-            D2D_RECT_F {
-                left: tx + 140.0,
-                top: btn_y,
-                right: tx + 192.0,
-                bottom: btn_y + 30.0,
-            },
-            "⏭",
-            false,
-            Action::MediaNext,
-            hits,
-        );
+        let cy = media_card.top + 77.0;
+        transport_btn(d, tx + 18.0, cy, 18.0, Icon::Prev, Action::MediaPrev, hits);
+        let icon = if d.media.playing {
+            Icon::Pause
+        } else {
+            Icon::Play
+        };
+        transport_btn(d, tx + 74.0, cy, 22.0, icon, Action::MediaPlayPause, hits);
+        transport_btn(d, tx + 130.0, cy, 18.0, Icon::Next, Action::MediaNext, hits);
 
         // Progress bar + timestamps (clickable to seek)
         let bar_y = media_card.bottom - 22.0;

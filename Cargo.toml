@@ -1,6 +1,6 @@
 ﻿[package]
 name = "godspeed-notch"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Godspeed Notch â€” Dynamic Island-style top-centre Windows notch"
 license = "MIT"
@@ -58,5 +58,6 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
 
 

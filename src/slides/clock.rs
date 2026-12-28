@@ -47,6 +47,16 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F) {
     let ring_r = 46.0;
     let sec_frac = (f32::from(lt.wSecond) + f32::from(lt.wMilliseconds) / 1000.0) / 60.0;
     draw_ring(d, ring_cx, cy, ring_r, 4.5, sec_frac, true);
+    if !d.reduce_effects {
+        let breathe = 0.08 + 0.05 * ((d.anim_time * 1.4).sin() * 0.5 + 0.5);
+        fill_circle(
+            d.ctx,
+            ring_cx,
+            cy - ring_r - 5.0,
+            2.0,
+            with_alpha(d.accent, breathe * d.alpha),
+        );
+    }
     draw_text(
         d.ctx,
         &d.text.title_center,

@@ -6,9 +6,9 @@ use crate::persistence::AppData;
 use crate::settings;
 use crate::slides::{
     clock, draw_glass_card, draw_pill_btn, draw_ring, draw_text, draw_text_ellipsis, fill_circle,
-    fill_rounded, focus, is_hovered, linear_gradient, media, rgba, stroke_rounded, system_mon,
-    text_muted, text_primary, text_secondary, todo, water, with_alpha, Action, DrawCtx, HitRegion,
-    SlideHitMap, TextBank,
+    fill_rounded, focus, insights, is_hovered, linear_gradient, media, rgba, stroke_rounded,
+    system_mon, text_muted, text_primary, text_secondary, water, with_alpha, Action, DrawCtx,
+    HitRegion, SlideHitMap, TextBank,
 };
 use crate::system::SystemSnapshot;
 use crate::theme;
@@ -369,6 +369,7 @@ impl GlassRenderer {
     }
 
     pub fn render(&self, f: &RenderFrameInput<'_>) -> windows::core::Result<SlideHitMap> {
+        theme::set_theme(f.data.settings.theme_id);
         let mut hits = SlideHitMap::default();
         // SAFETY: Acquires backbuffer, draws scene, presents with vsync, commits DComp.
         unsafe {
@@ -847,49 +848,46 @@ impl GlassRenderer {
             return;
         }
 
-        // Priority 3: Idle (time centered, water ring right)
+        // Priority 3: Idle clock. Give the time a clear hierarchy and a quiet
+        // secondary date line; keep the notch free of camera-like dots and labels.
         let lt = GetLocalTime();
         let time_str = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
+        let center = (left + right) * 0.5;
+
+        // Single-line clock: vertically and horizontally centred.
+        // The collapsed notch is only 32px high, so no overlapping date.
         draw_text(
             &self.d2d_ctx,
             &self.text.body_center,
             &time_str,
             D2D_RECT_F {
-                left,
+                left: center - 65.0,
                 top: 0.0,
-                right,
+                right: center + 65.0,
                 bottom: m.height,
             },
             text_primary(alpha),
         );
-        let goal = f.data.settings.water_goal_ml.max(1);
-        let frac = (f.data.water.consumed_ml as f32 / goal as f32).clamp(0.0, 1.0);
-        let d_ring = DrawCtx {
-            ctx: &self.d2d_ctx,
-            factory: &self.d2d_factory,
-            dwrite: &self.dwrite,
-            text: &self.text,
-            accent,
-            alpha,
-            hover: None,
-            reduce_effects: true,
-            data: f.data,
-            now_ms: f.now_ms,
-            anim_time: f.anim_time,
-            droplet_age: None,
-            todo_scroll: 0.0,
-            active_input: None,
-            input_text: "",
-            custom_interval_mins: 30,
-            cpu_samples: f.cpu_samples,
-            ram_samples: f.ram_samples,
-            sample_head: f.sample_head,
-            sys: f.sys,
-            media: f.media,
-            update_msg: None,
-            monitor_label: f.monitor_label,
+
+        // A restrained, animated energy underline makes the collapsed state
+        // feel intentional without adding persistent particles or extra polling.
+        let sweep = if f.reduce_effects {
+            0.0
+        } else {
+            (f.anim_time * 1.35).sin() * 7.0
         };
-        draw_ring(&d_ring, right - 9.0, cy, 7.0, 2.0, frac, false);
+        let underline_w = 26.0 + sweep.abs();
+        fill_rounded(
+            &self.d2d_ctx,
+            D2D_RECT_F {
+                left: center - underline_w * 0.5,
+                top: m.height - 3.0,
+                right: center + underline_w * 0.5,
+                bottom: m.height - 1.5,
+            },
+            1.0,
+            with_alpha(accent, alpha * 0.72),
+        );
     }
 
     unsafe fn draw_expanded(
@@ -914,7 +912,7 @@ impl GlassRenderer {
                 1 => "HOME",
                 2 => "HYDRATION",
                 3 => "FOCUS TIMER",
-                4 => "TO-DO LIST",
+                4 => "WEEKLY INSIGHTS",
                 _ => "SYSTEM MONITOR",
             }
         };
@@ -1076,7 +1074,7 @@ impl GlassRenderer {
                     1 => clock::draw(&sd, slide_rect),
                     2 => water::draw(&sd, slide_rect, hits),
                     3 => focus::draw(&sd, slide_rect, hits),
-                    4 => todo::draw(&sd, slide_rect, hits),
+                    4 => insights::draw(&sd, slide_rect),
                     _ => system_mon::draw(&sd, slide_rect),
                 }
             }
@@ -1158,6 +1156,35 @@ fn draw_header_chip(
             text_secondary(alpha)
         },
     );
+}
+
+fn weekday_short(day: u16) -> &'static str {
+    match day {
+        0 => "SUN",
+        1 => "MON",
+        2 => "TUE",
+        3 => "WED",
+        4 => "THU",
+        5 => "FRI",
+        _ => "SAT",
+    }
+}
+
+fn month_short(month: u16) -> &'static str {
+    match month {
+        1 => "JAN",
+        2 => "FEB",
+        3 => "MAR",
+        4 => "APR",
+        5 => "MAY",
+        6 => "JUN",
+        7 => "JUL",
+        8 => "AUG",
+        9 => "SEP",
+        10 => "OCT",
+        11 => "NOV",
+        _ => "DEC",
+    }
 }
 
 fn build_notch_with_shoulders(

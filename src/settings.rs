@@ -242,47 +242,48 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, logo: Option<&ID2D1Bitmap>, hits:
         hits,
     );
 
-    // Manage latest active/custom reminder
-    if let Some(first) = d.data.reminders.first() {
-        draw_text_ellipsis(
-            d,
-            &d.text.caption,
-            &format!("Reminder: {}", first.title),
-            D2D_RECT_F {
-                left: rx0,
-                top: right_card.top + 104.0,
-                right: rx1 - 66.0,
-                bottom: right_card.bottom - 4.0,
-            },
-            text_secondary(d.alpha),
-        );
+    draw_text(
+        d.ctx,
+        &d.text.label,
+        "SIGNATURE THEMES",
+        D2D_RECT_F {
+            left: rx0,
+            top: right_card.top + 102.0,
+            right: rx1,
+            bottom: right_card.top + 118.0,
+        },
+        text_muted(d.alpha),
+    );
+    let themes = [
+        ("GOLD", 0u8),
+        ("CAP", 1),
+        ("DOOM", 2),
+        ("CYCLOPS", 3),
+        ("PANTHER", 4),
+    ];
+    let gap = 4.0;
+    let bw = ((rx1 - rx0) - gap * 4.0) / 5.0;
+    for (i, (label, id)) in themes.iter().enumerate() {
+        let l = rx0 + i as f32 * (bw + gap);
         draw_pill_btn(
             d,
             D2D_RECT_F {
-                left: rx1 - 60.0,
-                top: right_card.top + 104.0,
-                right: rx1,
-                bottom: right_card.bottom - 4.0,
+                left: l,
+                top: right_card.top + 122.0,
+                right: l + bw,
+                bottom: right_card.top + 148.0,
             },
-            "Dismiss",
-            false,
-            Action::DismissReminder(first.id),
+            label,
+            d.data.settings.theme_id == *id,
+            Action::SelectTheme(*id),
             hits,
         );
-    } else {
-        draw_text(
-            d.ctx,
-            &d.text.caption,
-            &format!("{} custom rules active", d.data.custom_rules.len()),
-            D2D_RECT_F {
-                left: rx0,
-                top: right_card.top + 104.0,
-                right: rx1,
-                bottom: right_card.bottom - 4.0,
-            },
-            text_muted(d.alpha),
-        );
     }
+
+    // Keep the theme selector visually isolated. The old reminder-count line
+    // occupied the same vertical band as the theme buttons on compact panels,
+    // causing the text and buttons to overlap. Reminder creation remains in
+    // the left column; active reminders are surfaced through the alert UI.
 }
 
 #[allow(clippy::too_many_arguments)]

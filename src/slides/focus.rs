@@ -15,7 +15,12 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
 
     let cy = (area.top + area.bottom) * 0.5;
     let ring_cx = area.left + 72.0;
-    draw_ring(d, ring_cx, cy, 48.0, 5.0, frac, f.running);
+    let pulse = if f.running && !d.reduce_effects {
+        1.0 + 0.025 * (d.anim_time * 3.2).sin()
+    } else {
+        1.0
+    };
+    draw_ring(d, ring_cx, cy, 48.0 * pulse, 5.0, frac, f.running);
     draw_text(
         d.ctx,
         &d.text.title_center,

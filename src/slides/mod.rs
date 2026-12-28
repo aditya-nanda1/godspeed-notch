@@ -1,8 +1,8 @@
 pub mod clock;
 pub mod focus;
+pub mod insights;
 pub mod media;
 pub mod system_mon;
-pub mod todo;
 pub mod water;
 
 use crate::persistence::AppData;
@@ -71,6 +71,7 @@ pub enum Action {
     ToggleReduceEffects,
     CycleMonitor,
     ToggleStartWithWindows,
+    SelectTheme(u8),
     CheckForUpdates,
 }
 

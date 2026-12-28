@@ -77,6 +77,29 @@ pub fn draw(d: &DrawCtx<'_>, area: D2D_RECT_F, hits: &mut SlideHitMap) {
     } else {
         format!("{remaining} ml remaining")
     };
+    let mut streak = 0usize;
+    for day in d.data.water.history.iter().rev() {
+        if day.consumed_ml >= day.goal_ml {
+            streak += 1;
+        } else {
+            break;
+        }
+    }
+    if consumed >= goal {
+        streak += 1;
+    }
+    draw_text(
+        d.ctx,
+        &d.text.caption,
+        &format!("⚡ {streak}-day streak"),
+        D2D_RECT_F {
+            left: cx + 120.0,
+            top: area.top + 56.0,
+            right: cx + 228.0,
+            bottom: area.top + 76.0,
+        },
+        with_alpha(d.accent, d.alpha),
+    );
     draw_text(
         d.ctx,
         &d.text.caption,
